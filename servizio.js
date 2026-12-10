@@ -4,7 +4,7 @@ export const meta = {
   whenToUse: 'Seconda fase di /brigata, solo dopo il sì dell\'utente al piano di brigata-menu',
   phases: [
     { title: 'Fondamenta', detail: 'boucher sul worktree della task' },
-    { title: 'Linea', detail: 'per gruppo: stazione → commis test → passe → tournant se serve' },
+    { title: 'Linea', detail: 'per gruppo: stazione → commis test e passe in parallelo → tournant se serve' },
     { title: 'Integrazione', detail: 'sous-chef opus/high: merge, file riservati, sola compilazione', model: 'opus' },
     { title: 'Suite', detail: 'commis haiku/low: suite completa, in parallelo a passe finale e garde manger' },
     { title: 'Passe finale', detail: 'passe opus/high: diff completo a 4 lenti, in parallelo alla suite', model: 'opus' },
@@ -127,11 +127,11 @@ const verifyFull = A.verifyFull || 'the full project suite (AGENTS.md/CLAUDE.md)
 const SKILL_DIR = A.skillDir || 'C:/Users/f.gentile/.claude/skills/brigata'
 const CHECKER = `node "${SKILL_DIR}/verifica-report.mjs"`
 // Only explicit commands can be handed to the checker; prose fallbacks stay with the commis.
-const isCommand = (c) => !/^the project /.test(c)
+const isCommand = (c) => !/^the (full )?project /.test(c)
 const verifyCompile = A.verifyCompile || 'the project compile command for main and test sources, without running tests (AGENTS.md/CLAUDE.md)'
 // Speed: builds are the slowest step and contend for CPU when groups run in parallel.
 // Only stations, commis and the suite commis run them; reviewers never do.
-const NO_BUILD = `Never run build or test commands (mvn, gradle, npm, pytest...): the commis already ran them.
+const NO_BUILD = `Never run build or test commands (mvn, gradle, npm, pytest...): the commis runs them.
 Read code and diff only.`
 
 const REPORT_SCHEMA = {
@@ -290,18 +290,18 @@ ${INTERNAL}`,
   )
 }
 
-const review = (g, branch, tests) => call(
+const review = (g, branch, tests, attempt) => call(
   `Role: passe of the brigade. Adversarial review: you did not write the code.
 Repo ${A.repo}. Diff: git diff ${A.taskBranch}...${branch}
 Plan: ${TASK_MD} and ${WALK_MD}, group ${g.id} "${g.title}" (station ${g.station || 'partie'}).
 Station rules: ${station(g.station).rules || 'general project rules'}
-Commis test result: ${JSON.stringify(tests || null)}
+Commis test result: ${tests ? JSON.stringify(tests) : 'the commis is running the tests in parallel with you'}
 ${NO_BUILD}
 Hunt real bugs: plan adherence, files outside the group, edge cases, permissions, backward compatibility,
 tests that do not really prove behavior. No style notes. Each issue: file, line, severity.
 verdict "da-correggere" only with at least one bloccante or importante issue.
 ${INTERNAL}`,
-  { label: `passe:${g.id}`, phase: 'Linea', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as('reviewGruppo') },
+  { label: `passe:${g.id}${attempt && attempt !== 1 ? `:${attempt}` : ''}`, phase: 'Linea', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as('reviewGruppo') },
 )
 
 phase('Linea')
@@ -317,10 +317,15 @@ const lines = await pipeline(
 Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktreeSetup}` : ''}`)
       .then((rep) => ({ g, rep, worktree, branch, complexity: g.complexity }))
   },
-  // 2. commis checks tests; up to 2 fixes, tier escalation on the second
+  // 2. commis tests and passe reviews in parallel; up to 2 test fixes (tier up on the second),
+  //    then at most one review fix. A review done on a red build is replaced: the fix changes the diff.
   async (s) => {
     if (!s.rep || s.rep.blocked) return { ...s, tests: null, status: 'bloccato' }
-    let tests = await runTests(s.g, s.worktree, 1)
+    const check = (attempt) => parallel([
+      () => runTests(s.g, s.worktree, attempt),
+      () => review(s.g, s.branch, null, attempt),
+    ])
+    let [tests, rv] = await check(1)
     let complexity = s.complexity
     for (let fix = 1; fix <= 2 && tests && !tests.passed; fix++) {
       if (fix === 2) complexity = UP[complexity] || 'delicato'
@@ -330,25 +335,20 @@ ${JSON.stringify(tests.details)}
 Fix the cause, not the test, unless the test contradicts the plan.`,
         tests.compileError ? 'correzioneBuild' : undefined)
       if (rep) s.rep = rep
-      tests = await runTests(s.g, s.worktree, fix + 1)
+      ;[tests, rv] = await check(fix + 1)
     }
-    return { ...s, tests, complexity, status: tests && tests.passed ? 'verde' : 'rosso' }
-  },
-  // 3. passe reviews the group; one fix if needed, then retest
-  async (s) => {
-    if (s.status !== 'verde') return s
-    let rv = await review(s.g, s.branch, s.tests)
+    if (!tests || !tests.passed) return { ...s, tests, review: rv, complexity, status: 'rosso' }
     if (rv && rv.verdict === 'da-correggere') {
       const serious = rv.findings.filter((f) => f.severity !== 'minore')
-      await implement(s.g, UP[s.complexity] || 'delicato',
+      await implement(s.g, UP[complexity] || 'delicato',
         `Existing worktree: ${s.worktree} (branch ${s.branch}). Review found:
 ${JSON.stringify(serious)}
 Fix these issues and only these.`)
-      const tests = await runTests(s.g, s.worktree, 'post-review')
-      rv = await review(s.g, s.branch, tests)
-      return { ...s, tests, review: rv, status: tests && tests.passed && rv && rv.verdict === 'ok' ? 'servibile' : 'da-rivedere' }
+      ;[tests, rv] = await check('post-review')
+      const ok = tests && tests.passed && rv && rv.verdict === 'ok'
+      return { ...s, tests, review: rv, complexity, status: ok ? 'servibile' : 'da-rivedere' }
     }
-    return { ...s, review: rv, status: rv ? 'servibile' : 'da-rivedere' }
+    return { ...s, tests, review: rv, complexity, status: rv ? 'servibile' : 'da-rivedere' }
   },
   // 4. tournant rescues red or to-review groups before handing them to the chef
   async (s) => {
@@ -367,8 +367,10 @@ ${COMMON}`,
       { label: `tournant:${s.g.id}`, phase: 'Linea', model: 'opus', effort: 'xhigh', schema: REPORT_SCHEMA },
     )
     if (!fix || fix.blocked) return { ...s, tournant: fix }
-    const tests = await runTests(s.g, s.worktree, 'tournant')
-    const rv = tests && tests.passed ? await review(s.g, s.branch, tests) : null
+    const [tests, rv] = await parallel([
+      () => runTests(s.g, s.worktree, 'tournant'),
+      () => review(s.g, s.branch, null, 'tournant'),
+    ])
     const ok = tests && tests.passed && rv && rv.verdict === 'ok'
     return { ...s, rep: fix, tests, review: rv || s.review, tournant: fix, status: ok ? 'servibile' : s.status }
   },

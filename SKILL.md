@@ -22,6 +22,8 @@ Strumenti accanto agli script (Node, nessuna dipendenza):
   build, durata media delle build per numero di build in parallelo, token e advisor per agente.
   `node analisi-run.mjs <runId> [--build <regex>] [--json]`. Lancialo a fine servizio e riporta all'utente
   le fasi e il gruppo più lento.
+- `tests/`: suite della skill (`npm test` o `node --test "tests/*.test.mjs"`). Lanciala dopo ogni modifica a
+  script e strumenti: deve restare verde.
 
 Lanciali con `Workflow({ scriptPath, args })`, passando `args` come oggetto JSON, mai come stringa.
 Se il tool rifiuta `scriptPath` perché `~/.claude` non è tra le cartelle di lavoro, leggi lo script
@@ -158,6 +160,8 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 Il collo di bottiglia è la build. Per questo:
 - ogni gruppo esegue i test una sola volta: la stazione li lancia come ultimo comando, dopo il commit, e il
   commis ne riusa i report XML;
+- in ogni gruppo il commis verifica i test e la passe rivede il diff in parallelo; se i test sono rossi la
+  review si rifà dopo la correzione;
 - passe di gruppo e passe finale non lanciano build né test;
 - dopo il merge il sous-chef compila soltanto; suite, passe finale e garde manger girano insieme, il plongeur
   dopo la suite; i controlli di fase C che chiedono un'altra build tornano allo chef (`deferredChecks`);

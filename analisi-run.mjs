@@ -143,11 +143,11 @@ for (const a of agents) {
   p.buildSecs += a.buildSecs
 }
 
-// ---------- group chains (servizio Linea): station → commis → passe → tournant ----------
+// ---------- group chains (servizio Linea): station → commis + passe → tournant ----------
 const groupOf = (label) => {
   let m
   if ((m = /^commis:test:([^:]+):/.exec(label))) return m[1]
-  if ((m = /^(?:passe|tournant):([^:]+)$/.exec(label))) return m[1]
+  if ((m = /^(?:passe|tournant):([^:]+)(?::.*)?$/.exec(label))) return m[1]
   if ((m = /^(?:partie|poissonnier|saucier|patissier):([^:]+)$/.exec(label))) return m[1]
   return null
 }
@@ -208,7 +208,7 @@ out.push('\nFasi (orologio)')
 out.push(table(['fase', 'inizio', 'fine', 'min', 'agenti', 'build min-agente'],
   phases.map((p) => [p.phase, hhmm(p.start), hhmm(p.end), min(p.end - p.start), p.agents, min(p.buildSecs)])))
 if (chainList.length) {
-  out.push('\nGruppi della Linea, dal più lento (catena stazione → commis → passe → tournant)')
+  out.push('\nGruppi della Linea, dal più lento (catena stazione → commis e passe → tournant)')
   out.push(table(['gruppo', 'inizio', 'fine', 'min', 'build min', 'passi (min)'],
     chainList.map((c) => [c.group, hhmm(c.start), hhmm(c.end), min(c.end - c.start), min(c.buildSecs), c.steps.join(', ')])))
 }
