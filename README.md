@@ -19,7 +19,8 @@ Istruzioni complete per l'agente: [SKILL.md](SKILL.md).
 | File | Uso |
 |---|---|
 | `verifica-report.mjs` | il commis lo lancia al posto della build: riusa i report JUnit XML della stazione se il worktree è pulito e i report sono più recenti dell'ultimo commit, altrimenti esegue il comando di verifica. Stampa un JSON compatto |
-| `analisi-run.mjs` | dopo un run: fasi, catena di ogni gruppo, minuti di build e contesa tra build, token per agente |
+| `analisi-run.mjs` | dopo un run: fasi, catena di ogni gruppo, minuti di build e contesa tra build, token per agente. Con `--save` aggiunge il run allo storico (`~/.claude/brigata-storico/runs.jsonl`, fuori dal repo) |
+| `calibrazione.mjs` | dallo storico ricava quanti file al massimo per gruppo, per stazione, così che i gruppi finiscano insieme; la riga va al menu come `calibration` |
 
 ## Installazione
 

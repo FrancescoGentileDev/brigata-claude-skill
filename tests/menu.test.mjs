@@ -74,3 +74,10 @@ test('communard: false salta il communard', async () => {
   assert.equal(r.byLabel('communard').length, 0)
   assert.equal(r.result.contextMd, null)
 })
+
+test('calibration: la riga dello storico entra nelle regole del piano e della revisione', async () => {
+  const r = await runWorkflow('menu.js', { ...ARGS(), calibration: 'Calibration from 2 past run(s). Max files per group: partie 4.' },
+    kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
+  assert.match(r.byLabel('sous-chef:piano')[0].prompt, /- Calibration from 2 past run\(s\)\. Max files per group: partie 4\./)
+  assert.match(r.byLabel('sous-chef:revisione:r1')[0].prompt, /Calibration from 2 past run/)
+})

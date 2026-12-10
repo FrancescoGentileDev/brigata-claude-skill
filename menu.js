@@ -16,6 +16,7 @@ export const meta = {
 // knowledge: knowledge sources the communard summarizes; default: those named by AGENTS.md/CLAUDE.md.
 // stations: project hints for assigning groups to stations (e.g. frontend path).
 // docLanguage: language of human-facing documents; default: the project's language.
+// calibration: group-size limits from past runs (calibrazione.mjs --prompt); replaces the ~6-file default.
 // Prompts are terse English (internal channel). Logs and meta stay Italian: the user reads them.
 const A = args || {}
 if (!A.task || !A.repo || !A.taskDir || !A.taskName) {
@@ -146,7 +147,8 @@ const PLAN_RULES = `Plan rules:
   B parallel groups, C integration (sequential: shared files, wrap-up).
 - Maximize independent groups, no cap. Each group = vertical slice with its tests.
 - Balance groups: the slowest group gates the whole line. Max ~6 files per group, tests included;
-  a bigger slice → split it into independent groups, or move shared pieces to phase A.
+  a bigger slice → split it into independent groups, or move shared pieces to phase A.${A.calibration ? `
+- ${A.calibration}` : ''}
 - Two groups never share a file. Project reserved files (build, master changelog, config, authorization,
   workflow, docs) only in phase C.
 - complexity: "meccanico" (boilerplate, existing pattern), "standard" (normal slice), "delicato" (security,

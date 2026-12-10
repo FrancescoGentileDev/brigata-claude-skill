@@ -20,8 +20,11 @@ Strumenti accanto agli script (Node, nessuna dipendenza):
   `node verifica-report.mjs --worktree <dir> [--tests A,B | --all] -- <comando di verifica>`
 - `analisi-run.mjs`: dopo un run, dove è andato il tempo: fasi, catena di ogni gruppo dal più lento, minuti di
   build, durata media delle build per numero di build in parallelo, token e advisor per agente.
-  `node analisi-run.mjs <runId> [--build <regex>] [--json]`. Lancialo a fine servizio e riporta all'utente
-  le fasi e il gruppo più lento.
+  `node analisi-run.mjs <runId> [--build <regex>] [--json] [--save]`. Con `--save` aggiunge il run allo
+  storico; lancialo a fine servizio.
+- `calibrazione.mjs`: dallo storico stima, per stazione, costo fisso, minuti per file e attesa di commis e
+  passe, e ne ricava quanti file al massimo per gruppo (budget di 12 minuti di lavoro sui file, `--budget`).
+  `node calibrazione.mjs [--prompt]`: con `--prompt` stampa la riga per `args.calibration` del menu.
 - `tests/`: suite della skill (`npm test` o `node --test "tests/*.test.mjs"`). Lanciala dopo ogni modifica a
   script e strumenti: deve restare verde.
 
@@ -114,10 +117,13 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 3. Scrivi all'utente quanti agenti girano su quale modello, poi lancia:
    ```
    Workflow({ scriptPath: "C:\\Users\\f.gentile\\.claude\\skills\\brigata\\menu.js",
-     args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage } })
+     args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage, calibration } })
    ```
    `knowledge`: fonti che il communard riassume (default: quelle citate da AGENTS.md/CLAUDE.md);
    `communard: false` lo salta.
+   `calibration`: prima del lancio esegui `node calibrazione.mjs --prompt` dalla cartella della skill; se
+   stampa una riga, passala così com'è: sono i limiti di file per gruppo misurati sui run passati e sostituiscono
+   il default di circa 6. Riga vuota (storico insufficiente): ometti l'argomento.
 4. Leggi task.md e walkthrough.md prodotti. Se `clear` è false dopo i giri, riporta i punti aperti
    e fermati: si chiede all'utente.
 5. Presenta il piano: gruppi, file di ciascuno, stazione, tier (meccanico/standard/delicato) e quindi modello.
@@ -141,6 +147,9 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    `plongeurExtra` è la pulizia aggiuntiva del progetto dopo l'integrazione (es. cartelle generate).
    I valori di ogni progetto stanno nella sezione "Brigata" del suo AGENTS.md.
 3. Al ritorno:
+   - esegui `node analisi-run.mjs <runId> --save` dalla cartella della skill: mostra dove è andato il tempo e
+     aggiunge il run allo storico (`~/.claude/brigata-storico/runs.jsonl`, fuori dal repo della skill) da cui
+     `calibrazione.mjs` ricava i limiti dei prossimi menu; riporta all'utente le fasi e il gruppo più lento;
    - gruppi non servibili (`notIntegrated`, stato `bloccato`/`rosso`/`da-rivedere`, anche dopo il tournant):
      riportali all'utente con i dubbi, i fallimenti e il report del tournant, non correggerli in silenzio;
    - `integration.compilePassed` falso o `suite.passed` falso: riportalo all'utente con i fallimenti;

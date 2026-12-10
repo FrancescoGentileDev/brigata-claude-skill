@@ -14,7 +14,11 @@ const fakeRun = () => {
   const sess = fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-ar-'))
   const runId = 'wf_test-1'
   fs.mkdirSync(path.join(sess, 'workflows'))
-  fs.writeFileSync(path.join(sess, 'workflows', `${runId}.json`), JSON.stringify({ runId, workflowName: 'brigata-servizio', status: 'completed', durationMs: 600000, totalTokens: 123 }))
+  fs.writeFileSync(path.join(sess, 'workflows', `${runId}.json`), JSON.stringify({
+    runId, workflowName: 'brigata-servizio', status: 'completed', durationMs: 600000, totalTokens: 123, timestamp: '2026-12-09T15:10:00Z',
+    args: { taskName: 'task', plan: { groups: [{ id: 'g1', station: 'partie', complexity: 'standard', files: ['A', 'B'], tests: ['T'] }, { id: 'g9', station: 'saucier', files: ['C'], tests: [] }] } },
+    result: { groups: [{ id: 'g1', status: 'servibile' }] },
+  }))
   const dir = path.join(sess, 'subagents', 'workflows', runId)
   fs.mkdirSync(dir, { recursive: true })
   const agent = (id, label, phase, lines) => {
@@ -60,4 +64,24 @@ test('tabelle: righe principali presenti', () => {
 test('run inesistente: exit 2', () => {
   const r = spawnSync(process.execPath, [SCRIPT, 'wf_non_esiste_xyz'], { encoding: 'utf8' })
   assert.equal(r.status, 2)
+})
+
+test('--save: un record per run, sostituito se il run è già nello storico', () => {
+  const runJson = fakeRun()
+  const storico = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-st-')), 'runs.jsonl')
+  fs.writeFileSync(storico, JSON.stringify({ runId: 'altro', groups: [] }) + '\n')
+  for (let i = 0; i < 2; i++) {
+    const r = spawnSync(process.execPath, [SCRIPT, runJson, '--save', '--storico', storico, '--json'], { encoding: 'utf8' })
+    assert.equal(r.status, 0, r.stderr)
+  }
+  const lines = fs.readFileSync(storico, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.deepEqual(lines.map((l) => l.runId), ['altro', 'wf_test-1'])
+  const rec = lines[1]
+  assert.equal(rec.task, 'task')
+  const g1 = rec.groups.find((g) => g.id === 'g1')
+  assert.deepEqual([g1.station, g1.files, g1.tests, g1.status, g1.stationMinutes, g1.commisMinutes, g1.passeMinutes, g1.fixes],
+    ['partie', 2, 1, 'servibile', 2.2, 0.5, 1, 0])
+  assert.equal(g1.chainMinutes, 3.3)
+  const g9 = rec.groups.find((g) => g.id === 'g9')
+  assert.equal(g9.chainMinutes, null) // planned but never ran
 })

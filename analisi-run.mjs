@@ -3,9 +3,11 @@
 // Where the time went: per agent, per phase, per group chain, build minutes and build contention.
 //
 // Usage:
-//   node analisi-run.mjs <runId | path/to/wf_xxx.json> [--build <regex>] [--json]
-//   --build  regex matched against Bash/PowerShell commands to count as builds; default \bmvnd?\b|\bgradlew?\b
-//   --json   machine-readable output instead of tables
+//   node analisi-run.mjs <runId | path/to/wf_xxx.json> [--build <regex>] [--json] [--save [--storico <file>]]
+//   --build    regex matched against Bash/PowerShell commands to count as builds; default \bmvnd?\b|\bgradlew?\b
+//   --json     machine-readable output instead of tables
+//   --save     append (or replace) this run in the history read by calibrazione.mjs
+//   --storico  history file; default $BRIGATA_STORICO or ~/.claude/brigata-storico/runs.jsonl
 // Reads ~/.claude/projects/*/<session>/workflows/<runId>.json and subagents/workflows/<runId>/agent-*.jsonl.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -13,8 +15,9 @@ import path from 'node:path'
 
 const argv = process.argv.slice(2)
 const opt = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined }
-const target = argv.find((a, i) => !a.startsWith('--') && !(i > 0 && argv[i - 1].startsWith('--build')))
-if (!target) { console.error('uso: node analisi-run.mjs <runId | wf_xxx.json> [--build <regex>] [--json]'); process.exit(2) }
+const VALUED = ['--build', '--storico']
+const target = argv.find((a, i) => !a.startsWith('--') && !(i > 0 && VALUED.includes(argv[i - 1])))
+if (!target) { console.error('uso: node analisi-run.mjs <runId | wf_xxx.json> [--build <regex>] [--json] [--save [--storico <file>]]'); process.exit(2) }
 const BUILD = new RegExp(opt('--build') || '\\bmvnd?\\b|\\bgradlew?\\b')
 
 // ---------- locate run files ----------
@@ -155,12 +158,16 @@ const chains = {}
 for (const a of agents) {
   const g = groupOf(a.label)
   if (!g) continue
-  const c = chains[g] || (chains[g] = { group: g, start: a.start, end: a.end, agents: 0, buildSecs: 0, steps: [] })
+  const c = chains[g] || (chains[g] = { group: g, start: a.start, end: a.end, agents: 0, buildSecs: 0, steps: [], roleSecs: {}, stationCalls: 0 })
   c.start = Math.min(c.start, a.start)
   c.end = Math.max(c.end, a.end)
   c.agents++
   c.buildSecs += a.buildSecs
-  c.steps.push(`${a.label.split(':')[0]} ${min(a.secs)}`)
+  const head = a.label.split(':')[0]
+  const role = ['commis', 'passe', 'tournant'].includes(head) ? head : 'station'
+  c.roleSecs[role] = (c.roleSecs[role] || 0) + a.secs
+  if (role === 'station') c.stationCalls++
+  c.steps.push(`${head} ${min(a.secs)}`)
 }
 const chainList = Object.values(chains).sort((a, b) => (b.end - b.start) - (a.end - a.start))
 
@@ -185,6 +192,51 @@ const totals = {
     advisorIn: sum((a) => a.tok.advisorIn),
     advisorOut: sum((a) => a.tok.advisorOut),
   },
+}
+
+// ---------- history: one record per run, joined with the plan (station, complexity, files, tests) ----------
+// Lives outside the skill repo: group names and timings are project data.
+if (argv.includes('--save')) {
+  const file = opt('--storico') || process.env.BRIGATA_STORICO || path.join(os.homedir(), '.claude', 'brigata-storico', 'runs.jsonl')
+  const plan = (run.args && run.args.plan) || {}
+  const statusOf = Object.fromEntries(((run.result && run.result.groups) || []).map((g) => [g.id, g.status]))
+  const record = {
+    runId,
+    workflow: totals.workflow,
+    task: (run.args && run.args.taskName) || null,
+    date: run.timestamp || null,
+    minutes: totals.minutes,
+    agents: totals.agents,
+    builds: totals.builds,
+    buildAgentMinutes: totals.buildAgentMinutes,
+    maxConcurrentBuilds: totals.maxConcurrentBuilds,
+    buildContention: buckets,
+    phases: phases.map((p) => ({ phase: p.phase, minutes: min(p.end - p.start) })),
+    groups: (plan.groups || []).map((g) => {
+      const c = chains[g.id]
+      return {
+        id: g.id,
+        station: g.station || 'partie',
+        complexity: g.complexity,
+        files: (g.files || []).length,
+        tests: (g.tests || []).length,
+        status: statusOf[g.id] || null,
+        chainMinutes: c ? min(c.end - c.start) : null,
+        stationMinutes: c ? min(c.roleSecs.station || 0) : null,
+        commisMinutes: c ? min(c.roleSecs.commis || 0) : null,
+        passeMinutes: c ? min(c.roleSecs.passe || 0) : null,
+        tournantMinutes: c ? min(c.roleSecs.tournant || 0) : null,
+        buildMinutes: c ? min(c.buildSecs) : null,
+        fixes: c ? Math.max(0, c.stationCalls - 1) : null,
+      }
+    }),
+  }
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  const kept = fs.existsSync(file)
+    ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim() && JSON.parse(l).runId !== runId)
+    : []
+  fs.writeFileSync(file, [...kept, JSON.stringify(record)].join('\n') + '\n')
+  console.error(`storico: ${file} (${kept.length + 1} run)`)
 }
 
 if (argv.includes('--json')) {

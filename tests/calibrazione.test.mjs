@@ -1,0 +1,78 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { ROOT } from './_harness.mjs'
+
+const SCRIPT = path.join(ROOT, 'calibrazione.mjs')
+
+// Group whose station time follows fixed + slope × files exactly.
+const group = (id, station, files, { fixed = 10, slope = 2, commis = 1, passe = 6 } = {}) => {
+  const st = fixed + slope * files
+  return { id, station, files, tests: 1, status: 'servibile', stationMinutes: st, commisMinutes: commis, passeMinutes: passe, tournantMinutes: 0, chainMinutes: st + passe, buildMinutes: 5, fixes: 0 }
+}
+const history = (runs) => {
+  const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-cal-')), 'runs.jsonl')
+  fs.writeFileSync(f, runs.map((r) => JSON.stringify(r)).join('\n') + '\n')
+  return f
+}
+const run = (...args) => {
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+  return { code: r.status, stdout: r.stdout }
+}
+
+test('regressione: costo fisso e minuti per file ritrovati, limite = budget / pendenza', () => {
+  const f = history([{ runId: 'r1', groups: [group('a', 'partie', 2), group('b', 'partie', 4), group('c', 'partie', 8)] }])
+  const o = JSON.parse(run('--storico', f, '--budget', '12').stdout)
+  assert.equal(o.enough, true)
+  assert.equal(o.stations.partie.fixedMinutes, 10)
+  assert.equal(o.stations.partie.minutesPerFile, 2)
+  assert.equal(o.stations.partie.overheadMinutes, 6) // max(commis 1, passe 6)
+  assert.equal(o.stations.partie.maxFiles, 6) // 12 / 2
+  assert.equal(o.stations.partie.source, 'station')
+})
+
+test('--target: budget = target - pavimento', () => {
+  const f = history([{ runId: 'r1', groups: [group('a', 'partie', 2), group('b', 'partie', 4), group('c', 'partie', 8)] }])
+  const o = JSON.parse(run('--storico', f, '--target', '30').stdout)
+  assert.equal(o.stations.partie.maxFiles, 7) // (30 - 6 - 10) / 2
+})
+
+test('stazione con pochi gruppi: usa il pool di tutte le stazioni', () => {
+  const f = history([{ runId: 'r1', groups: [group('a', 'partie', 2), group('b', 'partie', 4), group('c', 'partie', 8), group('d', 'saucier', 3, { slope: 6 })] }])
+  const o = JSON.parse(run('--storico', f).stdout)
+  assert.equal(o.stations.saucier.source, 'pool')
+  assert.equal(o.stations.saucier.maxFiles, o.pool.maxFiles)
+})
+
+test('limiti tra 2 e 12 file', () => {
+  const slow = history([{ runId: 'r1', groups: [1, 2, 3].map((n) => group(`s${n}`, 'partie', n, { slope: 30 }))}])
+  assert.equal(JSON.parse(run('--storico', slow).stdout).stations.partie.maxFiles, 2)
+  const fast = history([{ runId: 'r1', groups: [1, 2, 3].map((n) => group(`f${n}`, 'partie', n, { slope: 0.1 }))}])
+  assert.equal(JSON.parse(run('--storico', fast).stdout).stations.partie.maxFiles, 12)
+})
+
+test('--prompt: riga per il menu; vuota senza dati sufficienti', () => {
+  const f = history([{ runId: 'r1', groups: [group('a', 'partie', 2), group('b', 'partie', 4), group('c', 'partie', 8)] }])
+  assert.match(run('--storico', f, '--prompt').stdout, /^Calibration from 1 past run\(s\), 3 groups\..*partie 6.*replace the ~6-file default\.\n$/)
+  const few = history([{ runId: 'r1', groups: [group('a', 'partie', 2)] }])
+  assert.equal(run('--storico', few, '--prompt').stdout, '')
+  const none = path.join(os.tmpdir(), 'brigata-non-esiste.jsonl')
+  const o = JSON.parse(run('--storico', none).stdout)
+  assert.equal(o.runs, 0)
+  assert.match(o.note, /dati insufficienti/)
+})
+
+test('contesa delle build: media pesata sui run', () => {
+  const f = history([
+    { runId: 'r1', groups: [], buildContention: [{ range: '1-2', builds: 1, avgMin: 2 }, { range: '8+', builds: 0, avgMin: null }] },
+    { runId: 'r2', groups: [], buildContention: [{ range: '1-2', builds: 3, avgMin: 4 }] },
+  ])
+  assert.deepEqual(JSON.parse(run('--storico', f).stdout).buildMinutesByConcurrency, { '1-2': 3.5 })
+})
+
+test('argomenti sbagliati: exit 2', () => {
+  assert.equal(run('--budget', '0').code, 2)
+})
