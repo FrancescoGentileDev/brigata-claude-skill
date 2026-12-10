@@ -218,3 +218,11 @@ test('perimetro del gruppo: stazione, commis e tournant sanno che il worktree de
     assert.match(c.prompt, new RegExp(`--branch \\S+-${id}\\b`), c.label)
   }
 })
+
+test('boucher: comando di compilazione, test esistenti ed exit code', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+  const p = r.byLabel('boucher:fondamenta')[0].prompt
+  assert.match(p, /check its exit code/)
+  assert.match(p, /1\. COMPILE_CMD/)
+  assert.match(p, /with \{tests\} = the existing test classes/)
+})

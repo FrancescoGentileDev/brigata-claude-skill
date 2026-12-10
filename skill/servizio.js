@@ -227,8 +227,13 @@ ${bo.rules}
 Worktree: ${A.taskWorktree} (branch ${A.taskBranch}, already created).
 Assigned files: ${fnd.files.join(', ')}
 What: ${fnd.description}
-Compile, run existing tests touching these files. Then commit in the worktree, conventional message,
-scope ${A.taskName}, subject about the foundations.
+Read ${TASK_MD} first: phase A section.
+Verify, each command in the worktree, and check its exit code (echo $? / $LASTEXITCODE): non-zero = fix.
+1. ${verifyCompile}
+2. Existing tests of the touched files: ${A.verifyGroup && A.verifyGroup.includes('{tests}')
+    ? `${A.verifyGroup}, with {tests} = the existing test classes that cover these files (${A.testSeparator || ','}-separated); none: skip`
+    : verifyCmd([], station('boucher'))}
+Then commit in the worktree, conventional message, scope ${A.taskName}, subject about the foundations.
 ${COMMON}`,
     { label: 'boucher:fondamenta', phase: 'Fondamenta', ...t, schema: REPORT_SCHEMA, ...(bo.agentType ? { agentType: bo.agentType } : {}) },
   )
