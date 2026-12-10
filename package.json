@@ -1,0 +1,12 @@
+{
+  "name": "brigata-claude-skill",
+  "private": true,
+  "type": "module",
+  "description": "Skill di Claude Code: task lunghe con una brigata di agenti in parallelo",
+  "scripts": {
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

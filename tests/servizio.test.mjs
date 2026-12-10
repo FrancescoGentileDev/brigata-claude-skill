@@ -1,0 +1,191 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { runWorkflow, readMeta, overlapped } from './_harness.mjs'
+
+const ARGS = () => ({
+  repo: 'REPO', taskName: 'task', taskDir: 'DIR', baseBranch: 'main',
+  taskWorktree: 'TW', taskBranch: 'feat-task', worktreeRoot: 'WR', worktreePrefix: 'P',
+  stack: 'java',
+  verifyGroup: 'GROUP_CMD -Dtest={tests}', verifyFull: 'FULL_CMD', verifyCompile: 'COMPILE_CMD',
+  plan: {
+    foundations: { files: ['F.java'], description: 'entities', complexity: 'standard' },
+    groups: [
+      { id: 'g1', title: 'G1', files: ['A.java'], tests: ['ATest'], complexity: 'standard', station: 'partie', rationale: 'r' },
+      { id: 'g2', title: 'G2', files: ['B.java'], tests: ['BTest', 'CTest'], complexity: 'meccanico', station: 'saucier', rationale: 'r' },
+    ],
+    integration: { description: 'phase C' },
+  },
+})
+
+const GREEN = { passed: true, tests: 3, failures: 0, errors: 0, compileError: false, details: [], source: 'reports' }
+const RED = { passed: false, tests: 3, failures: 1, errors: 0, compileError: false, details: ['ATest#x: boom'], source: 'run' }
+const OK = { verdict: 'ok', findings: [] }
+const REPORT = { blocked: false, worktree: 'w', branch: 'b', commit: 'c', files: [], doubts: [], reservedRequests: [] }
+
+// Default kitchen: everything green. `over` returns a value for a label, or undefined to fall through.
+const kitchen = (over = () => undefined) => (label, prompt, opts) => {
+  const o = over(label, prompt, opts)
+  if (o !== undefined) return o
+  if (label.startsWith('commis:')) return GREEN
+  if (label.startsWith('passe')) return OK
+  if (label === 'sous-chef:integrazione') {
+    const m = /Merge, one at a time: ([^\n]*)\./.exec(prompt)
+    const merged = m && m[1] !== '(none)' ? m[1].split(', ') : []
+    return { mergedBranches: merged, conflicts: [], reservedChanged: [], compilePassed: true, compileDetails: '', deferredChecks: [], commit: 'c' }
+  }
+  if (opts.schema) return REPORT
+  return 'done'
+}
+
+test('meta: every phase used by the script is declared', async () => {
+  const meta = readMeta('servizio.js')
+  const titles = new Set(meta.phases.map((p) => p.title))
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'commis:suite:1' ? RED : undefined)))
+  for (const p of r.phases) assert.ok(titles.has(p), `phase() senza meta: ${p}`)
+  for (const c of r.calls) assert.ok(titles.has(c.opts.phase), `agent con phase non dichiarata: ${c.label} → ${c.opts.phase}`)
+})
+
+test('arg mancante: errore esplicito', async () => {
+  const a = ARGS()
+  delete a.plan
+  await assert.rejects(runWorkflow('servizio.js', a, kitchen()), /arg mancante: plan/)
+})
+
+test('tutto verde: gruppi servibili, suite in parallelo alla passe finale, plongeur dopo la suite', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+  assert.deepEqual(r.result.groups.map((g) => g.status), ['servibile', 'servibile'])
+  assert.deepEqual(r.result.notIntegrated, [])
+  assert.equal(r.result.suite.passed, true)
+  assert.equal(r.result.suiteFix, null)
+  assert.equal(r.result.finalReview.length, 4)
+  const suite = r.byLabel('commis:suite:1')[0]
+  for (const l of ['passe-finale:piano', 'passe-finale:sicurezza', 'passe-finale:test', 'passe-finale:errori', 'garde-manger']) {
+    assert.ok(overlapped(suite, r.byLabel(l)[0]), `${l} non in parallelo alla suite`)
+  }
+  const plongeur = r.byLabel('plongeur')[0]
+  assert.ok(plongeur.start > suite.end, 'il plongeur deve partire dopo la suite')
+})
+
+test('punto 3: commis e passe di ogni gruppo girano in parallelo', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+  for (const g of ['g1', 'g2']) {
+    const commis = r.byLabel(`commis:test:${g}:1`)[0]
+    const passe = r.byLabel(`passe:${g}`)[0]
+    assert.ok(commis && passe, `mancano commis o passe di ${g}`)
+    assert.ok(overlapped(commis, passe), `commis e passe di ${g} in serie`)
+    assert.match(passe.prompt, /running the tests in parallel with you/)
+  }
+})
+
+test('modelli ed effort per ruolo', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+  const m = (l) => `${r.byLabel(l)[0].opts.model}/${r.byLabel(l)[0].opts.effort}`
+  assert.equal(m('partie:g1'), 'sonnet/medium')
+  assert.equal(m('saucier:g2'), 'opus/high') // saucier floor = delicato
+  assert.equal(m('commis:test:g1:1'), 'haiku/low')
+  assert.equal(m('passe:g1'), 'opus/high')
+  assert.equal(m('sous-chef:integrazione'), 'opus/high')
+  assert.equal(m('commis:suite:1'), 'haiku/low')
+  assert.equal(m('plongeur'), 'haiku/low')
+  assert.equal(m('garde-manger'), 'sonnet/medium')
+  assert.equal(r.byLabel('passe:g1')[0].opts.agentType, 'java-reviewer')
+})
+
+test('prompt: commis via verifica-report, reviewer senza build, sous-chef solo compilazione', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+  const commis = r.byLabel('commis:test:g2:1')[0].prompt
+  assert.match(commis, /verifica-report\.mjs" --worktree "WR\/P-g2" --tests "BTest,CTest" -- GROUP_CMD -Dtest=BTest,CTest/)
+  assert.match(r.byLabel('commis:suite:1')[0].prompt, /verifica-report\.mjs" --worktree "TW" --all -- FULL_CMD/)
+  for (const c of r.calls.filter((x) => x.label.startsWith('passe'))) assert.match(c.prompt, /Never run build or test commands/)
+  const sous = r.byLabel('sous-chef:integrazione')[0].prompt
+  assert.match(sous, /Run only COMPILE_CMD/)
+  assert.doesNotMatch(sous, /FULL_CMD/)
+  assert.match(r.byLabel('partie:g1')[0].prompt, /then run the verify\s+command above as your very last command/)
+})
+
+test('verify senza comando esplicito: il commis riceve le istruzioni in prosa', async () => {
+  const a = ARGS()
+  delete a.verifyGroup
+  delete a.verifyFull
+  const r = await runWorkflow('servizio.js', a, kitchen())
+  assert.doesNotMatch(r.byLabel('commis:test:g1:1')[0].prompt, /verifica-report/)
+  assert.doesNotMatch(r.byLabel('commis:suite:1')[0].prompt, /verifica-report/)
+})
+
+test('test rossi una volta: correzione della stazione, poi commis e passe di nuovo in parallelo', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'commis:test:g1:1' ? RED : undefined)))
+  const g1 = r.result.groups.find((g) => g.id === 'g1')
+  assert.equal(g1.status, 'servibile')
+  assert.equal(r.byLabel('partie:g1').length, 2)
+  assert.match(r.byLabel('partie:g1')[1].prompt, /Tests fail/)
+  assert.ok(overlapped(r.byLabel('commis:test:g1:2')[0], r.byLabel('passe:g1:2')[0]))
+})
+
+test('test rossi tre volte: tier alzato alla seconda correzione, poi tournant che salva il gruppo', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (/^commis:test:g1:\d$/.test(l) ? RED : undefined)))
+  const fixes = r.byLabel('partie:g1')
+  assert.equal(fixes.length, 3)
+  assert.equal(fixes[1].opts.model, 'sonnet')
+  assert.equal(fixes[2].opts.model, 'opus') // standard → delicato
+  assert.equal(r.byLabel('tournant:g1')[0].opts.effort, 'xhigh')
+  assert.ok(overlapped(r.byLabel('commis:test:g1:tournant')[0], r.byLabel('passe:g1:tournant')[0]))
+  assert.equal(r.result.groups.find((g) => g.id === 'g1').status, 'servibile')
+})
+
+test('tournant che fallisce: gruppo non integrato e non pulito dal plongeur', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (/^commis:test:g1:/.test(l) ? RED : undefined)))
+  assert.deepEqual(r.result.notIntegrated, ['g1'])
+  assert.doesNotMatch(r.byLabel('sous-chef:integrazione')[0].prompt, /Merge, one at a time: [^\n]*feat-task-g1/)
+  assert.doesNotMatch(r.byLabel('plongeur')[0].prompt, /P-g1/)
+})
+
+test('review da correggere: una correzione, poi verifica post-review', async () => {
+  let n = 0
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (l === 'passe:g2' && n++ === 0) return { verdict: 'da-correggere', findings: [{ file: 'B.java', line: 3, issue: 'npe', severity: 'importante' }] }
+    return undefined
+  }))
+  const fix = r.byLabel('saucier:g2')[1]
+  assert.match(fix.prompt, /Review found/)
+  assert.ok(overlapped(r.byLabel('commis:test:g2:post-review')[0], r.byLabel('passe:g2:post-review')[0]))
+  assert.equal(r.result.groups.find((g) => g.id === 'g2').status, 'servibile')
+})
+
+test('suite rossa: correzione del sous-chef, seconda suite, avviso nel log', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'commis:suite:1' ? RED : undefined)))
+  assert.ok(r.result.suiteFix)
+  assert.equal(r.result.suite.passed, true)
+  assert.ok(r.byLabel('commis:suite:2')[0].start > r.byLabel('sous-chef:correzione-suite')[0].end)
+  assert.ok(r.logs.some((l) => /la passe finale non ha visto la correzione/.test(l)))
+})
+
+test('controlli rimandati allo chef: compaiono nel log', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'sous-chef:integrazione'
+    ? { mergedBranches: [], conflicts: [], reservedChanged: [], compilePassed: true, compileDetails: '', deferredChecks: ['mvn package'], commit: 'c' }
+    : undefined)))
+  assert.ok(r.logs.some((l) => /controlli di fase C lasciati allo chef: 1/.test(l)))
+})
+
+test('sous-chef senza risposta: la suite parte comunque, plongeur non pulisce', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'sous-chef:integrazione' ? null : undefined)))
+  assert.ok(r.logs.some((l) => /non ha restituito il report di integrazione/.test(l)))
+  assert.ok(r.byLabel('commis:suite:1').length)
+  assert.equal(r.result.cleanup, null)
+})
+
+test('fondamenta bloccate: il servizio si ferma prima della Linea', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'boucher:fondamenta' ? { ...REPORT, blocked: true } : undefined)))
+  assert.equal(r.result.stoppedAt, 'Fondamenta')
+  assert.equal(r.labels.length, 1)
+})
+
+test('agent specializzato che fallisce: ripiego sul subagente di default', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l, p, o) => {
+    if (l === 'passe:g1' && o.agentType) throw new Error('agent non installato')
+    return undefined
+  }))
+  const passes = r.byLabel('passe:g1')
+  assert.equal(passes.length, 2)
+  assert.equal(passes[1].opts.agentType, undefined)
+  assert.equal(r.result.groups.find((g) => g.id === 'g1').status, 'servibile')
+})
