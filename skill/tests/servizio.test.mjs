@@ -94,7 +94,7 @@ test('modelli ed effort per ruolo', async () => {
 test('prompt: commis via verifica-report, reviewer senza build, sous-chef solo compilazione', async () => {
   const r = await runWorkflow('servizio.js', ARGS(), kitchen())
   const commis = r.byLabel('commis:test:g2:1')[0].prompt
-  assert.match(commis, /verifica-report\.mjs" --worktree "WR\/P-g2" --tests "BTest,CTest" -- GROUP_CMD -Dtest=BTest,CTest/)
+  assert.match(commis, /verifica-report\.mjs" --worktree "WR\/P-g2" --branch feat-task-g2 --tests "BTest,CTest" -- GROUP_CMD -Dtest=BTest,CTest/)
   assert.match(r.byLabel('commis:suite:1')[0].prompt, /verifica-report\.mjs" --worktree "TW" --all -- FULL_CMD/)
   for (const c of r.calls.filter((x) => x.label.startsWith('passe'))) assert.match(c.prompt, /Never run build or test commands/)
   const sous = r.byLabel('sous-chef:integrazione')[0].prompt
@@ -192,7 +192,7 @@ test('agent specializzato che fallisce: ripiego sul subagente di default', async
 
 test('reportsDir: passato al verificatore per i test di gruppo e per la suite', async () => {
   const r = await runWorkflow('servizio.js', { ...ARGS(), reportsDir: 'sandbox/target/surefire-reports' }, kitchen())
-  assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /--worktree "WR\/P-g1" --reports "sandbox\/target\/surefire-reports" --tests "ATest"/)
+  assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /--worktree "WR\/P-g1" --branch feat-task-g1 --reports "sandbox\/target\/surefire-reports" --tests "ATest"/)
   assert.match(r.byLabel('commis:suite:1')[0].prompt, /--worktree "TW" --reports "sandbox\/target\/surefire-reports" --all/)
 })
 
@@ -206,4 +206,15 @@ test('advisor: il tournant può chiamarlo una volta', async () => {
   const t = r.calls.filter((c) => c.label.startsWith('tournant:'))
   assert.ok(t.length > 0)
   for (const c of t) assert.match(c.prompt, /Advisor tool: at most one call/)
+})
+
+test('perimetro del gruppo: stazione, commis e tournant sanno che il worktree della task non è il loro', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l.startsWith('commis:test:') ? RED : undefined)))
+  const group = r.calls.filter((c) => /^(partie|commis:test|tournant):/.test(c.label))
+  assert.ok(group.length > 0)
+  for (const c of group) assert.match(c.prompt, /Group scope: your worktree is .*-g\d* ?|Group scope: your worktree is/, c.label)
+  for (const c of r.calls.filter((c) => c.label.startsWith('commis:test:'))) {
+    const id = c.label.split(':')[2]
+    assert.match(c.prompt, new RegExp(`--branch \\S+-${id}\\b`), c.label)
+  }
 })

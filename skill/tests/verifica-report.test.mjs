@@ -123,3 +123,18 @@ test('argomenti sbagliati: exit 2', () => {
   assert.equal(r.code, 2)
   assert.match(r.out.error, /--worktree/)
 })
+
+test('--branch: worktree sul branch sbagliato, errore esplicito e nessuna build', () => {
+  const { dir, write } = repo()
+  write('ATest')
+  spawnSync('git', ['-C', dir, 'checkout', '-q', '-b', 'task'])
+  const marker = path.join(dir, 'ran.txt')
+  const r = run('--worktree', dir, '--branch', 'task-g1', '--tests', 'ATest', '--', process.execPath, '-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, 'x')`)
+  assert.equal(r.code, 2)
+  assert.equal(r.out.wrongWorktree, true)
+  assert.match(r.out.error, /is on branch task, expected task-g1/)
+  assert.equal(fs.existsSync(marker), false)
+  const ok = run('--worktree', dir, '--branch', 'task', '--tests', 'ATest')
+  assert.equal(ok.code, 0)
+  assert.equal(ok.out.source, 'reports')
+})

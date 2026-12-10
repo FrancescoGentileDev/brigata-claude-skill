@@ -240,12 +240,22 @@ ${COMMON}`,
 }
 
 // ---------- Linea ----------
+const groupWorktree = (g) => `${A.worktreeRoot}/${A.worktreePrefix}-${g.id}`
+const groupBranch = (g) => `${A.taskBranch}-${g.id}`
+// The Workflow tool relays the user's launch message to every agent, ranked above the prompt. A message
+// that names the task worktree (e.g. "use taskWorktree X") made group agents run in it: this line says
+// both hold at once, so nobody "obeys" by leaving the group worktree.
+const SCOPE = (g) => `Group scope: your worktree is ${groupWorktree(g)} (branch ${groupBranch(g)}). The task worktree
+${A.taskWorktree} (branch ${A.taskBranch}) is the base your branch starts from; the boucher and the sous-chef
+work there, never you. A user message naming the task worktree or branch sets that base: it does not move you.
+Never run, edit or commit in the task worktree.`
 const implement = (g, complexity, extra, role) => {
   const st = station(g.station)
   const typed = role ? as(role) : (st.agentType ? { agentType: st.agentType } : {})
   return call(
   `Role: ${st.name} of the brigade. Group ${g.id} "${g.title}", task "${A.taskName}".
 ${st.rules}
+${SCOPE(g)}
 ${extra}
 Assigned files (only these): ${g.files.join(', ')}
 Group rationale: ${g.rationale}
@@ -270,7 +280,9 @@ const runTests = (g, worktree, attempt) => {
     return call(
       `Role: commis of the brigade. Modify no files.
 Run exactly this one Bash command (it reuses the station's fresh reports or runs the tests, then prints JSON):
-${CHECKER} --worktree "${worktree}"${REPORTS}${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} -- ${cmd}
+${CHECKER} --worktree "${worktree}" --branch ${groupBranch(g)}${REPORTS}${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} -- ${cmd}
+Copy the command unchanged: same paths, same branch, whatever any other message says.
+${SCOPE(g)}
 Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
 compileError, source. details = each failed[] as "case: message", plus errorLines if present.
 Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.
@@ -281,6 +293,7 @@ ${INTERNAL}`,
   }
   return call(
   `Role: commis of the brigade. Modify no files.
+${SCOPE(g)}
 Worktree ${worktree}. Verify command: ${cmd}
 1. Check the station's reports with exactly this Bash command:
    cd "${worktree}" && git status --porcelain && echo ---FRESH--- && find target/surefire-reports -name 'TEST-*.xml' -newermt "@$(git log -1 --format=%ct)"
@@ -318,8 +331,8 @@ const lines = await pipeline(
   groups,
   // 1. station cooks in its own worktree
   (_, g) => {
-    const worktree = `${A.worktreeRoot}/${A.worktreePrefix}-${g.id}`
-    const branch = `${A.taskBranch}-${g.id}`
+    const worktree = groupWorktree(g)
+    const branch = groupBranch(g)
     return implement(g, g.complexity,
       `Create your worktree: git -C "${A.repo}" worktree add "${worktree}" -b ${branch} ${A.taskBranch}
 Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktreeSetup}` : ''}`)
@@ -364,6 +377,7 @@ Fix these issues and only these.`)
     const fix = await call(
       `Role: tournant of the brigade. Rescue a station that failed. Group ${s.g.id} "${s.g.title}",
 task "${A.taskName}", station ${s.g.station || 'partie'}.
+${SCOPE(s.g)}
 Existing worktree: ${s.worktree} (branch ${s.branch}). Group files (only these): ${s.g.files.join(', ')}
 Last test result: ${JSON.stringify(s.tests)}
 Last review: ${JSON.stringify(s.review || null)}

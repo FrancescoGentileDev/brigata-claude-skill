@@ -151,6 +151,10 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    `worktreeSetup` è il comando da lanciare in ogni worktree nuovo (es. installazione delle dipendenze).
    `plongeurExtra` è la pulizia aggiuntiva del progetto dopo l'integrazione (es. cartelle generate).
    I valori di ogni progetto stanno nella sezione "Brigata" del suo AGENTS.md.
+   Il tool Workflow inoltra a **ogni** agente il messaggio dell'utente che ha avviato il run, con precedenza sul
+   prompt. Percorsi e branch scritti dall'utente (es. "usa taskWorktree X") li metti negli args; i prompt dei
+   gruppi spiegano che il worktree della task è la base e non il loro, e `verifica-report --branch` ferma un
+   commis che punta al worktree sbagliato.
 3. Al ritorno:
    - esegui `node analisi-run.mjs <runId> --save` dalla cartella della skill: mostra dove è andato il tempo e
      aggiunge il run allo storico (`~/.claude/brigata-storico/runs.jsonl`, fuori dal repo della skill) da cui

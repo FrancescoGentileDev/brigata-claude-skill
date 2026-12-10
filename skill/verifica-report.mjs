@@ -4,7 +4,9 @@
 // cannot, and prints one compact JSON object: no console logs to read, no interpretation left.
 //
 // Usage:
-//   node verifica-report.mjs --worktree <dir> [--tests A,B] [--all] [--reports <dir>] [--log <file>] [-- <verify command...>]
+//   node verifica-report.mjs --worktree <dir> [--branch <name>] [--tests A,B] [--all] [--reports <dir>] [--log <file>] [-- <verify command...>]
+//   --branch   branch the worktree must be on: a mismatch stops with an error, nothing runs. Catches an
+//              agent that pointed --worktree at another worktree (e.g. the task's instead of the group's).
 //   --tests    group test classes (simple names; "Foo#method" is reduced to Foo). Reports are reused
 //              only if every listed class has a fresh report and the worktree is clean.
 //   --all      aggregate every report (full suite) instead of the listed tests.
@@ -39,6 +41,18 @@ const logFile = opt('--log') || path.join(worktree, 'target', 'brigata-verify.lo
 const git = (...args) => {
   const r = spawnSync('git', ['-C', worktree, ...args], { encoding: 'utf8' })
   return r.status === 0 ? r.stdout.trim() : null
+}
+
+const branch = opt('--branch')
+if (branch) {
+  const head = git('rev-parse', '--abbrev-ref', 'HEAD')
+  if (head !== branch) {
+    process.stdout.write(JSON.stringify({
+      error: `wrong worktree: ${worktree} is on branch ${head}, expected ${branch}. Use the worktree of the prompt, unchanged.`,
+      passed: false, wrongWorktree: true,
+    }) + '\n')
+    process.exit(2)
+  }
 }
 
 const decode = (s) => s
