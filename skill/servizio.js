@@ -23,6 +23,8 @@ export const meta = {
 //   verifyGroup?, verifyFull?   // verify commands; {tests} replaced by the group tests
 //   verifyCompile?         // compile main + test sources, no tests: the sous-chef runs only this after merging
 //   skillDir?              // folder of this skill (verifica-report.mjs); default C:/Users/f.gentile/.claude/skills/brigata
+//   reportsDir?            // test XML reports relative to the worktree (e.g. sandbox/target/surefire-reports in a
+//                          // monorepo); default target/surefire-reports
 //   testSeparator?         // joins {tests}: ',' default (Maven -Dtest), ' ' for node --test / pytest
 //   worktreeSetup?         // command run in every new worktree (e.g. pnpm install)
 //   stack?                 // java | kotlin | typescript | angular | react | vue | python | go | rust | cpp | csharp:
@@ -128,6 +130,7 @@ const SKILL_DIR = A.skillDir || 'C:/Users/f.gentile/.claude/skills/brigata'
 const CHECKER = `node "${SKILL_DIR}/verifica-report.mjs"`
 // Only explicit commands can be handed to the checker; prose fallbacks stay with the commis.
 const isCommand = (c) => !/^the (full )?project /.test(c)
+const REPORTS = A.reportsDir ? ` --reports "${A.reportsDir}"` : ''
 const verifyCompile = A.verifyCompile || 'the project compile command for main and test sources, without running tests (AGENTS.md/CLAUDE.md)'
 // Speed: builds are the slowest step and contend for CPU when groups run in parallel.
 // Only stations, commis and the suite commis run them; reviewers never do.
@@ -262,7 +265,7 @@ const runTests = (g, worktree, attempt) => {
     return call(
       `Role: commis of the brigade. Modify no files.
 Run exactly this one Bash command (it reuses the station's fresh reports or runs the tests, then prints JSON):
-${CHECKER} --worktree "${worktree}"${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} -- ${cmd}
+${CHECKER} --worktree "${worktree}"${REPORTS}${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} -- ${cmd}
 Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
 compileError, source. details = each failed[] as "case: message", plus errorLines if present.
 Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.
@@ -420,7 +423,7 @@ const runSuite = (attempt) => call(
   isCommand(verifyFull)
     ? `Role: commis of the brigade. Modify no files.
 Run exactly this one Bash command (full suite, then JSON over every fresh report):
-${CHECKER} --worktree "${A.taskWorktree}" --all -- ${verifyFull}
+${CHECKER} --worktree "${A.taskWorktree}"${REPORTS} --all -- ${verifyFull}
 Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
 compileError, source. details = each failed[] as "case: message", plus errorLines if present.
 Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.

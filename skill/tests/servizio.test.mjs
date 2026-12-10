@@ -189,3 +189,9 @@ test('agent specializzato che fallisce: ripiego sul subagente di default', async
   assert.equal(passes[1].opts.agentType, undefined)
   assert.equal(r.result.groups.find((g) => g.id === 'g1').status, 'servibile')
 })
+
+test('reportsDir: passato al verificatore per i test di gruppo e per la suite', async () => {
+  const r = await runWorkflow('servizio.js', { ...ARGS(), reportsDir: 'sandbox/target/surefire-reports' }, kitchen())
+  assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /--worktree "WR\/P-g1" --reports "sandbox\/target\/surefire-reports" --tests "ATest"/)
+  assert.match(r.byLabel('commis:suite:1')[0].prompt, /--worktree "TW" --reports "sandbox\/target\/surefire-reports" --all/)
+})

@@ -136,11 +136,13 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    ```
    Workflow({ scriptPath: "C:\\Users\\f.gentile\\.claude\\skills\\brigata\\servizio.js",
      args: { repo, taskName, taskDir, baseBranch, taskWorktree, taskBranch,
-             worktreeRoot, worktreePrefix, plan, verifyGroup, verifyFull, verifyCompile, worktreeSetup, stack, agents,
+             worktreeRoot, worktreePrefix, plan, verifyGroup, verifyFull, verifyCompile, reportsDir, worktreeSetup, stack, agents,
              stations, plongeurExtra, knowledge, docLanguage } })
    ```
    `verifyGroup` può contenere `{tests}`, sostituito con i test del gruppo separati da `testSeparator`
    (default `,` per Maven `-Dtest`; `' '` per `node --test` o pytest).
+   `reportsDir`: cartella dei report XML relativa al worktree, se non è `target/surefire-reports` (es. un progetto
+   in una sottocartella del repo).
    `verifyCompile` compila sorgenti e test senza eseguirli: è l'unica build del sous-chef dopo il merge;
    la suite completa (`verifyFull`) la lancia un commis in parallelo a passe finale e garde manger.
    `worktreeSetup` è il comando da lanciare in ogni worktree nuovo (es. installazione delle dipendenze).
