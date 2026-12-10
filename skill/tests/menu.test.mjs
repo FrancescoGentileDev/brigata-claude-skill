@@ -82,9 +82,15 @@ test('calibration: la riga dello storico entra nelle regole del piano e della re
   assert.match(r.byLabel('sous-chef:revisione:r1')[0].prompt, /Calibration from 2 past run/)
 })
 
-test('advisor: ogni prompt dice di non chiamarlo', async () => {
+test('advisor: una chiamata solo al sous-chef:piano, e non per le task piccole', async () => {
   const r = await runWorkflow('menu.js', ARGS(), kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
-  for (const c of r.calls) assert.match(c.prompt, /Do not call the advisor tool/, c.label)
+  for (const c of r.calls) {
+    if (c.label === 'sous-chef:piano') assert.match(c.prompt, /Advisor tool: at most one call/)
+    else assert.match(c.prompt, /Do not call the advisor tool/, c.label)
+    assert.equal(c.opts.advisor, undefined, c.label)
+  }
+  const small = await runWorkflow('menu.js', { ...ARGS(), size: 'piccola' }, kitchen())
+  assert.match(small.byLabel('sous-chef:piano')[0].prompt, /Do not call the advisor tool/)
 })
 
 test('taglia: effort del sous-chef e righe del walkthrough', async () => {

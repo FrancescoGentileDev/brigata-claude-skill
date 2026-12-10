@@ -179,7 +179,8 @@ Il collo di bottiglia è la build. Per questo:
 - passe di gruppo e passe finale non lanciano build né test;
 - dopo il merge il sous-chef compila soltanto; suite, passe finale e garde manger girano insieme, il plongeur
   dopo la suite; i controlli di fase C che chiedono un'altra build tornano allo chef (`deferredChecks`);
-- nel menu nessun agente chiama l'advisor (rimanda l'intero transcript a ogni chiamata), l'effort del
+- l'advisor rimanda l'intero transcript a ogni chiamata: lo usano solo il sous-chef del piano (task media
+  o grande) e il tournant, una volta ciascuno, prima di decidere; nessun altro agente lo chiama. L'effort del
   sous-chef segue la taglia e i documenti sono proporzionati alla task; il sous-chef decide e restituisce il
   piano strutturato, due commis scrivono task.md e walkthrough.md in parallelo;
 - il menu tiene i gruppi piccoli (circa 6 file) e decide il tier gruppo per gruppo: il gruppo più lento

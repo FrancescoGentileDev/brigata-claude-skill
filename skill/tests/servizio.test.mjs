@@ -200,3 +200,10 @@ test('advisor: ogni prompt del servizio dice di non chiamarlo', async () => {
   const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'commis:suite:1' ? RED : undefined)))
   for (const c of r.calls) assert.match(c.prompt, /Do not call the advisor tool/, c.label)
 })
+
+test('advisor: il tournant può chiamarlo una volta', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l.startsWith('commis:test:') ? RED : undefined)))
+  const t = r.calls.filter((c) => c.label.startsWith('tournant:'))
+  assert.ok(t.length > 0)
+  for (const c of t) assert.match(c.prompt, /Advisor tool: at most one call/)
+})

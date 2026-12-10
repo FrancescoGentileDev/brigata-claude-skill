@@ -48,10 +48,12 @@ const AGENTS = {
 const as = (role) => (AGENTS[role] ? { agentType: AGENTS[role] } : {})
 
 // The advisor re-sends the agent's whole transcript at every call: minutes of latency per agent.
+// Worth it only where the brigade decides (plan, root cause): there one call, opts.advisor = true.
 const NO_ADVISOR = 'Do not call the advisor tool: the brigade has its own review steps.'
+const ONE_ADVISOR = 'Advisor tool: at most one call, after orienting and before committing to your decision. Never a second one.'
 // A specialized agent missing or failing must not drop the step: retry on the default subagent.
-const call = async (text, opts = {}) => {
-  const prompt = `${text}\n${NO_ADVISOR}`
+const call = async (text, { advisor, ...opts } = {}) => {
+  const prompt = `${text}\n${advisor ? ONE_ADVISOR : NO_ADVISOR}`
   if (!opts.agentType) return agent(prompt, opts)
   let r = null
   try { r = await agent(prompt, opts) } catch (e) { log(`${opts.label}: agentType ${opts.agentType} fallito (${e && e.message ? e.message : e}), riprovo sul subagente di default`) }
@@ -277,7 +279,7 @@ Impact section ("none" when none) and the rejected alternatives. Fields for the 
 Do not touch repo code.
 ${PLAN_RULES}
 Return the structured plan${SCRIBES ? '' : ', consistent with both files'}.`,
-  { label: 'sous-chef:piano', phase: 'Menu', model: 'opus', effort: CHEF_EFFORT, schema: SCRIBES ? RICH_PLAN_SCHEMA : PLAN_SCHEMA },
+  { label: 'sous-chef:piano', phase: 'Menu', model: 'opus', effort: CHEF_EFFORT, schema: SCRIBES ? RICH_PLAN_SCHEMA : PLAN_SCHEMA, advisor: SIZE !== 'piccola' },
 )
 if (!plan) throw new Error('il sous-chef non ha prodotto il piano')
 
