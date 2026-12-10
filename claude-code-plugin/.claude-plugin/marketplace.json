@@ -1,0 +1,14 @@
+{
+  "name": "local-mods",
+  "owner": {
+    "name": "local"
+  },
+  "plugins": [
+    {
+      "name": "brigata-live",
+      "source": "./brigata-live",
+      "description": "Riga sopra il prompt con lo stato dei workflow (brigata): fase, agenti al lavoro, finiti, durata",
+      "version": "0.2.0"
+    }
+  ]
+}
