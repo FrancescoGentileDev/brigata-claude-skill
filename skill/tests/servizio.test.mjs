@@ -195,3 +195,8 @@ test('reportsDir: passato al verificatore per i test di gruppo e per la suite', 
   assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /--worktree "WR\/P-g1" --reports "sandbox\/target\/surefire-reports" --tests "ATest"/)
   assert.match(r.byLabel('commis:suite:1')[0].prompt, /--worktree "TW" --reports "sandbox\/target\/surefire-reports" --all/)
 })
+
+test('advisor: ogni prompt del servizio dice di non chiamarlo', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'commis:suite:1' ? RED : undefined)))
+  for (const c of r.calls) assert.match(c.prompt, /Do not call the advisor tool/, c.label)
+})

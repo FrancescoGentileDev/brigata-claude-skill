@@ -46,8 +46,8 @@ del tool; se il progetto ne fissa uno, vince la scelta dell'utente del 2026-12-0
 |---|---|---|---|
 | Chef | sessione principale | parla con l'utente, lancia i workflow, scrive conoscenza e commit | sessione |
 | Communard | menu | legge la conoscenza una volta e scrive `contesto.md` per tutti | sonnet / medium |
-| Commis | menu, servizio | inventario delle aree; verifica dei test del gruppo (riusa i report della stazione, rilancia solo se mancano o sono vecchi); suite completa dopo il merge | sonnet / low; haiku / low |
-| Sous-chef | menu, servizio | piano e gruppi; integrazione (merge, file riservati, sola compilazione); correzione se la suite è rossa | opus / xhigh; opus / high |
+| Commis | menu, servizio | inventario delle aree; scrivani di task.md e walkthrough.md, in parallelo, dal piano del sous-chef (sonnet / medium); verifica dei test del gruppo (riusa i report della stazione, rilancia solo se mancano o sono vecchi); suite completa dopo il merge | sonnet / low; haiku / low |
+| Sous-chef | menu, servizio | piano e gruppi (decide, non scrive i documenti); integrazione (merge, file riservati, sola compilazione); correzione se la suite è rossa | opus / effort dalla taglia (piccola medium, media high, grande xhigh); opus / high |
 | Passe | menu, servizio | revisione a freddo a 3 lenti; review del gruppo; passe finale a 4 lenti, in parallelo alla suite. Non lancia mai build né test | opus / high |
 | Boucher | servizio | fase A, fondamenta | tier del piano |
 | Chef de partie | servizio | gruppo di station `partie` | tier del piano |
@@ -117,13 +117,16 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 3. Scrivi all'utente quanti agenti girano su quale modello, poi lancia:
    ```
    Workflow({ scriptPath: "C:\\Users\\f.gentile\\.claude\\skills\\brigata\\menu.js",
-     args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage, calibration } })
+     args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage, calibration, size } })
    ```
    `knowledge`: fonti che il communard riassume (default: quelle citate da AGENTS.md/CLAUDE.md);
    `communard: false` lo salta.
    `calibration`: prima del lancio esegui `node calibrazione.mjs --prompt` dalla cartella della skill; se
    stampa una riga, passala così com'è: sono i limiti di file per gruppo misurati sui run passati e sostituiscono
    il default di circa 6. Riga vuota (storico insufficiente): ometti l'argomento.
+   `size`: taglia della task che stimi tu dall'esplorazione: `piccola` (pochi file, un'area, pattern noto),
+   `media` (default), `grande` (molte aree, dominio delicato). Fissa l'effort del sous-chef e la lunghezza
+   dei documenti. `scribes: false` fa scrivere i documenti al sous-chef come prima (per confronto).
 4. Leggi task.md e walkthrough.md prodotti. Se `clear` è false dopo i giri, riporta i punti aperti
    e fermati: si chiede all'utente.
 5. Presenta il piano: gruppi, file di ciascuno, stazione, tier (meccanico/standard/delicato) e quindi modello.
@@ -176,6 +179,9 @@ Il collo di bottiglia è la build. Per questo:
 - passe di gruppo e passe finale non lanciano build né test;
 - dopo il merge il sous-chef compila soltanto; suite, passe finale e garde manger girano insieme, il plongeur
   dopo la suite; i controlli di fase C che chiedono un'altra build tornano allo chef (`deferredChecks`);
+- nel menu nessun agente chiama l'advisor (rimanda l'intero transcript a ogni chiamata), l'effort del
+  sous-chef segue la taglia e i documenti sono proporzionati alla task; il sous-chef decide e restituisce il
+  piano strutturato, due commis scrivono task.md e walkthrough.md in parallelo;
 - il menu tiene i gruppi piccoli (circa 6 file) e decide il tier gruppo per gruppo: il gruppo più lento
   detta la durata della Linea.
 

@@ -5,7 +5,8 @@ export const meta = {
   phases: [
     { title: 'Communard', detail: 'communard sonnet/medium: pacchetto di contesto per tutta la brigata' },
     { title: 'Mise en place', detail: 'commis sonnet/low: inventario delle aree' },
-    { title: 'Menu', detail: 'sous-chef opus/xhigh: piano e gruppi', model: 'opus' },
+    { title: 'Menu', detail: 'sous-chef opus, effort dalla taglia: piano e gruppi', model: 'opus' },
+    { title: 'Scrittura', detail: 'commis sonnet/medium: task.md e walkthrough.md in parallelo dal piano' },
     { title: 'Assaggio', detail: 'passe opus/high: revisione a freddo a 3 lenti', model: 'opus' },
   ],
 }
@@ -17,6 +18,9 @@ export const meta = {
 // stations: project hints for assigning groups to stations (e.g. frontend path).
 // docLanguage: language of human-facing documents; default: the project's language.
 // calibration: group-size limits from past runs (calibrazione.mjs --prompt); replaces the ~6-file default.
+// size: 'piccola' | 'media' | 'grande' (default 'media'): sous-chef effort (medium/high/xhigh) and doc length.
+// scribes: false = the sous-chef writes task.md and walkthrough.md itself (old flow); default: two commis
+//   write them in parallel from the structured plan, the sous-chef only decides.
 // Prompts are terse English (internal channel). Logs and meta stay Italian: the user reads them.
 const A = args || {}
 if (!A.task || !A.repo || !A.taskDir || !A.taskName) {
@@ -24,6 +28,16 @@ if (!A.task || !A.repo || !A.taskDir || !A.taskName) {
 }
 const areas = Array.isArray(A.areas) && A.areas.length ? A.areas : [{ name: 'whole repo', hint: '' }]
 const MAX_ROUNDS = A.maxRounds || 3
+// Effort is the main latency lever of the sous-chef: a small task does not need xhigh thinking.
+const SIZES = {
+  piccola: { effort: 'medium', walkLines: 80 },
+  media: { effort: 'high', walkLines: 160 },
+  grande: { effort: 'xhigh', walkLines: 300 },
+}
+const SIZE = SIZES[A.size] ? A.size : 'media'
+if (A.size && !SIZES[A.size]) log(`taglia "${A.size}" sconosciuta, uso "media"`)
+const CHEF_EFFORT = SIZES[SIZE].effort
+const SCRIBES = A.scribes !== false
 const AGENTS = {
   inventario: 'code-explorer',         // commis: read-only, traces layers and deps
   revisioneConfini: 'architect',       // passe: group boundaries, hidden deps
@@ -33,8 +47,11 @@ const AGENTS = {
 }
 const as = (role) => (AGENTS[role] ? { agentType: AGENTS[role] } : {})
 
+// The advisor re-sends the agent's whole transcript at every call: minutes of latency per agent.
+const NO_ADVISOR = 'Do not call the advisor tool: the brigade has its own review steps.'
 // A specialized agent missing or failing must not drop the step: retry on the default subagent.
-const call = async (prompt, opts = {}) => {
+const call = async (text, opts = {}) => {
+  const prompt = `${text}\n${NO_ADVISOR}`
   if (!opts.agentType) return agent(prompt, opts)
   let r = null
   try { r = await agent(prompt, opts) } catch (e) { log(`${opts.label}: agentType ${opts.agentType} fallito (${e && e.message ? e.message : e}), riprovo sul subagente di default`) }
@@ -118,6 +135,40 @@ const PLAN_SCHEMA = {
   },
   required: ['summary', 'foundations', 'groups', 'integration', 'openQuestions'],
 }
+// With scribes the plan carries everything the docs need: the scribes add nothing of their own.
+const IMPACTS = ['domain', 'api', 'database', 'messaging', 'workflow', 'security', 'backwardCompatibility']
+const RICH_PLAN_SCHEMA = {
+  type: 'object',
+  properties: {
+    ...PLAN_SCHEMA.properties,
+    problem: { type: 'string' },
+    currentArchitecture: { type: 'string' },
+    solution: { type: 'string' },
+    steps: { type: 'array', items: { type: 'string' } },
+    facts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { fact: { type: 'string' }, source: { type: 'string' } },
+        required: ['fact', 'source'],
+      },
+    },
+    impacts: {
+      type: 'object',
+      properties: Object.fromEntries(IMPACTS.map((k) => [k, { type: 'string' }])),
+      required: IMPACTS,
+    },
+    alternatives: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { option: { type: 'string' }, rejectedBecause: { type: 'string' } },
+        required: ['option', 'rejectedBecause'],
+      },
+    },
+  },
+  required: [...PLAN_SCHEMA.required, 'problem', 'currentArchitecture', 'solution', 'steps', 'facts', 'impacts', 'alternatives'],
+}
 
 const VERDICT_SCHEMA = {
   type: 'object',
@@ -140,6 +191,12 @@ const VERDICT_SCHEMA = {
   },
   required: ['verdict', 'guesses', 'understanding', 'breaks'],
 }
+
+// Docs sized to the task: a long walkthrough costs writing time and every reviewer's reading time.
+const DOC_RULES = `Doc size (task size "${SIZE}"):
+- walkthrough.md max ~${SIZES[SIZE].walkLines} lines, task.md as short as its checklist allows.
+- An Impact section with no impact: one line with "none" in ${DOC_LANG}, nothing else.
+- Each fact once: the other sections point to it, never repeat it. No restating the request.`
 
 const PLAN_RULES = `Plan rules:
 - Follow task.md / walkthrough.md formats and project rules (AGENTS.md/CLAUDE.md, already in context).
@@ -165,7 +222,8 @@ const PLAN_RULES = `Plan rules:
 ${STATION_HINTS}` : ''}
 - All file paths relative to repo.
 - ${EXTERNAL('task.md and walkthrough.md')}
-- Structured return (summary, titles, rationale, openQuestions): ${DOC_LANG}, short; the chef shows it to the user.`
+- Structured return (summary, titles, rationale, openQuestions): ${DOC_LANG}, short; the chef shows it to the user.
+${DOC_RULES}`
 
 phase('Communard')
 // The communard feeds the brigade: reads knowledge once, so the others don't reread it.
@@ -204,18 +262,50 @@ log(`${maps.length}/${areas.length} aree mappate`)
 if (maps.length < areas.length) log('ATTENZIONE: alcune aree non sono state mappate, il piano può essere incompleto')
 
 phase('Menu')
+log(`taglia ${SIZE}: sous-chef opus/${CHEF_EFFORT}, ${SCRIBES ? 'documenti scritti da 2 commis in parallelo' : 'documenti scritti dal sous-chef'}`)
 let plan = await call(
   `Role: sous-chef of the brigade. Task "${A.taskName}", repo ${A.repo}.
 Request: ${A.task}
 Commis inventory (JSON): ${JSON.stringify(maps)}
 ${CTX_LINE}
-Verify in code what you need, then write ${TASK_MD} and ${WALK_MD} (create dir if missing).
+${SCRIBES
+    ? `Verify in code only what the inventory leaves open, then decide the plan. Write no file: two commis
+write ${TASK_MD} and ${WALK_MD} from your return value alone. So the return carries every fact the docs
+need, each with its source (file:line, config, table), the steps for the task.md checklist, one line per
+Impact section ("none" when none) and the rejected alternatives. Fields for the docs: ${DOC_LANG}, concise.`
+    : `Verify in code what you need, then write ${TASK_MD} and ${WALK_MD} (create dir if missing).`}
 Do not touch repo code.
 ${PLAN_RULES}
-Return the structured plan, consistent with both files.`,
-  { label: 'sous-chef:piano', phase: 'Menu', model: 'opus', effort: 'xhigh', schema: PLAN_SCHEMA },
+Return the structured plan${SCRIBES ? '' : ', consistent with both files'}.`,
+  { label: 'sous-chef:piano', phase: 'Menu', model: 'opus', effort: CHEF_EFFORT, schema: SCRIBES ? RICH_PLAN_SCHEMA : PLAN_SCHEMA },
 )
 if (!plan) throw new Error('il sous-chef non ha prodotto il piano')
+
+if (SCRIBES) {
+  phase('Scrittura')
+  // The two docs share only the plan: they are written at the same time.
+  const scribe = (file, what) => call(
+    `Role: commis of the brigade, scribe. Write ${file} (create dir if missing) for task "${A.taskName}".
+${what}
+Sources, and the only ones: the sous-chef plan (JSON) ${JSON.stringify(plan)}
+Commis inventory (JSON): ${JSON.stringify(maps)}
+${CTX_LINE}
+Add no fact, decision or file that is not in these sources. Do not open repo code except to check a path.
+Do not touch any other file.
+${EXTERNAL(file)}
+${DOC_RULES}
+Return the file path and its line count.`,
+    { label: `commis:${file === TASK_MD ? 'task-md' : 'walkthrough'}`, phase: 'Scrittura', model: 'sonnet', effort: 'medium' },
+  )
+  const written = await parallel([
+    () => scribe(TASK_MD, `Format: task.md of the project rules (AGENTS.md/CLAUDE.md). Steps = plan.steps as a "- [ ]" checklist.
+Parallelization section: phase A foundations, phase B one entry per group (id, title, station, complexity,
+files, tests), phase C integration with its reserved files.`),
+    () => scribe(WALK_MD, `Format: walkthrough.md of the project rules (AGENTS.md/CLAUDE.md), every section filled.
+Each fact from plan.facts with its source. Impact sections from plan.impacts, alternatives from plan.alternatives.`),
+  ])
+  if (written.some((w) => !w)) throw new Error('uno scrivano non ha scritto il suo documento')
+}
 
 const LENSES = [
   { key: 'confini', role: 'revisioneConfini', focus: 'group boundaries: shared files, hidden deps between groups, reserved files outside phase C, incomplete foundations' },
@@ -249,9 +339,9 @@ Verdicts (JSON): ${JSON.stringify(notClear)}
 Fix ${TASK_MD} and ${WALK_MD}: close every guessed point and every bloccante/importante issue.
 ${PLAN_RULES}
 Return the updated structured plan.`,
-    { label: `sous-chef:revisione:r${round}`, phase: 'Assaggio', model: 'opus', effort: 'xhigh', schema: PLAN_SCHEMA },
+    { label: `sous-chef:revisione:r${round}`, phase: 'Assaggio', model: 'opus', effort: CHEF_EFFORT, schema: PLAN_SCHEMA },
   )
   if (revised) plan = revised
 }
 
-return { taskName: A.taskName, taskMd: TASK_MD, walkthroughMd: WALK_MD, contextMd: context ? CTX_MD : null, clear, plan, rounds }
+return { taskName: A.taskName, size: SIZE, scribes: SCRIBES, taskMd: TASK_MD, walkthroughMd: WALK_MD, contextMd: context ? CTX_MD : null, clear, plan, rounds }

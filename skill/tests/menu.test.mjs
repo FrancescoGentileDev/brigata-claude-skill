@@ -37,9 +37,9 @@ test('CLEAR al primo giro: communard, un commis per area, piano, 3 lenti', async
   const r = await runWorkflow('menu.js', ARGS(), kitchen())
   assert.equal(r.result.clear, true)
   assert.equal(r.result.rounds.length, 1)
-  assert.deepEqual(r.labels.filter((l) => l.startsWith('commis:')).sort(), ['commis:api', 'commis:db'])
+  assert.deepEqual(r.labels.filter((l) => l.startsWith('commis:')).sort(), ['commis:api', 'commis:db', 'commis:task-md', 'commis:walkthrough'])
   assert.deepEqual(r.labels.filter((l) => l.startsWith('passe:')).sort(), ['passe:confini:r1', 'passe:dominio:r1', 'passe:sicurezza:r1'])
-  assert.equal(r.byLabel('sous-chef:piano')[0].opts.effort, 'xhigh')
+  assert.equal(r.byLabel('sous-chef:piano')[0].opts.effort, 'high')
 })
 
 test('NOT CLEAR poi CLEAR: una revisione del sous-chef e un secondo giro', async () => {
@@ -80,4 +80,55 @@ test('calibration: la riga dello storico entra nelle regole del piano e della re
     kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
   assert.match(r.byLabel('sous-chef:piano')[0].prompt, /- Calibration from 2 past run\(s\)\. Max files per group: partie 4\./)
   assert.match(r.byLabel('sous-chef:revisione:r1')[0].prompt, /Calibration from 2 past run/)
+})
+
+test('advisor: ogni prompt dice di non chiamarlo', async () => {
+  const r = await runWorkflow('menu.js', ARGS(), kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
+  for (const c of r.calls) assert.match(c.prompt, /Do not call the advisor tool/, c.label)
+})
+
+test('taglia: effort del sous-chef e righe del walkthrough', async () => {
+  for (const [size, effort, lines] of [['piccola', 'medium', 80], ['media', 'high', 160], ['grande', 'xhigh', 300]]) {
+    const r = await runWorkflow('menu.js', { ...ARGS(), size }, kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
+    assert.equal(r.byLabel('sous-chef:piano')[0].opts.effort, effort, size)
+    assert.equal(r.byLabel('sous-chef:revisione:r1')[0].opts.effort, effort, size)
+    assert.match(r.byLabel('sous-chef:piano')[0].prompt, new RegExp(`walkthrough.md max ~${lines} lines`), size)
+    assert.equal(r.result.size, size)
+  }
+  const bad = await runWorkflow('menu.js', { ...ARGS(), size: 'enorme' }, kitchen())
+  assert.equal(bad.result.size, 'media')
+})
+
+test('scrivani: il sous-chef non scrive, due commis scrivono in parallelo dopo il piano', async () => {
+  const r = await runWorkflow('menu.js', ARGS(), kitchen())
+  const chef = r.byLabel('sous-chef:piano')[0]
+  assert.match(chef.prompt, /Write no file/)
+  assert.ok(chef.opts.schema.required.includes('facts'))
+  const t = r.byLabel('commis:task-md')[0]
+  const w = r.byLabel('commis:walkthrough')[0]
+  for (const s of [t, w]) {
+    assert.equal(s.opts.model, 'sonnet')
+    assert.equal(s.opts.effort, 'medium')
+    assert.equal(s.opts.phase, 'Scrittura')
+    assert.match(s.prompt, /"summary":"s"/)
+    assert.match(s.prompt, /Add no fact, decision or file/)
+  }
+  assert.match(t.prompt, /Write DIR\/task\.md/)
+  assert.match(w.prompt, /Write DIR\/walkthrough\.md/)
+  const i = (l) => r.labels.indexOf(l)
+  assert.ok(i('sous-chef:piano') < i('commis:task-md') && i('commis:walkthrough') < i('passe:confini:r1'))
+})
+
+test('scrivani: uno scrivano fallisce, errore esplicito', async () => {
+  await assert.rejects(runWorkflow('menu.js', ARGS(), kitchen(undefined, (l) => (l === 'commis:walkthrough' ? null : undefined))), /scrivano/)
+})
+
+test('scribes: false riporta al sous-chef che scrive i documenti', async () => {
+  const r = await runWorkflow('menu.js', { ...ARGS(), scribes: false }, kitchen())
+  assert.equal(r.byLabel('commis:task-md').length, 0)
+  assert.equal(r.byLabel('commis:walkthrough').length, 0)
+  const chef = r.byLabel('sous-chef:piano')[0]
+  assert.match(chef.prompt, /then write DIR\/task\.md and DIR\/walkthrough\.md/)
+  assert.ok(!chef.opts.schema.required.includes('facts'))
+  assert.equal(r.result.scribes, false)
 })

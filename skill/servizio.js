@@ -70,8 +70,11 @@ const AGENTS = {
 if (!(A.agents && A.agents.passeFinalePiano !== undefined)) AGENTS.passeFinalePiano = AGENTS.reviewGruppo // default = group reviewer
 const as = (role) => (AGENTS[role] ? { agentType: AGENTS[role] } : {})
 
+// The advisor re-sends the agent's whole transcript at every call: minutes of latency per agent.
+const NO_ADVISOR = 'Do not call the advisor tool: the brigade has its own review steps.'
 // A specialized agent missing or failing must not drop the step: retry on the default subagent.
-const call = async (prompt, opts = {}) => {
+const call = async (text, opts = {}) => {
+  const prompt = `${text}\n${NO_ADVISOR}`
   if (!opts.agentType) return agent(prompt, opts)
   let r = null
   try { r = await agent(prompt, opts) } catch (e) { log(`${opts.label}: agentType ${opts.agentType} fallito (${e && e.message ? e.message : e}), riprovo sul subagente di default`) }
