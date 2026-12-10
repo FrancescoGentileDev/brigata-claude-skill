@@ -36,6 +36,12 @@ const fakeRun = () => {
   agent('a2', 'commis:test:g1:1', 'Linea', [msg(140, 'm3', []), msg(170, 'm4', [])])
   agent('a3', 'passe:g1:2', 'Linea', [msg(140, 'm5', []), msg(200, 'm6', [])])
   agent('a4', 'sous-chef:integrazione', 'Integrazione', [msg(210, 'm7', []), msg(300, 'm8', [])])
+  // Commis checker that reused reports: not a build. Menu lens label: not a group.
+  agent('a5', 'commis:test:g1:2', 'Linea', [
+    msg(140, 'm9', [{ type: 'tool_use', id: 't9', name: 'Bash', input: { command: 'node "x/verifica-report.mjs" --worktree "w" -- mvn -q -o test' } }]),
+    { type: 'user', timestamp: at(150), message: { content: [{ type: 'tool_result', tool_use_id: 't9', content: '{"source":"reports","passed":true}' }] } },
+  ])
+  agent('a6', 'passe:dominio:r1', 'Assaggio', [msg(140, 'm10', []), msg(150, 'm11', [])])
   return path.join(sess, 'workflows', `${runId}.json`)
 }
 
@@ -45,18 +51,18 @@ test('--json: build, catena del gruppo, fasi, token senza duplicati', () => {
   const o = JSON.parse(r.stdout)
   assert.equal(o.totals.builds, 1)
   assert.equal(o.totals.buildAgentMinutes, 2)
-  assert.equal(o.totals.agents, 4)
-  assert.equal(o.totals.tokens.output, 5 * 8) // 9 assistant lines, 8 distinct message ids
+  assert.equal(o.totals.agents, 6)
+  assert.equal(o.totals.tokens.output, 5 * 11) // 12 assistant lines, 11 distinct message ids
   assert.equal(o.chains.length, 1)
   assert.equal(o.chains[0].group, 'g1')
-  assert.equal(o.chains[0].agents, 3)
-  assert.deepEqual(o.phases.map((p) => p.phase), ['Linea', 'Integrazione'])
+  assert.equal(o.chains[0].agents, 4) // station, commis 1, passe, commis 2 (reuse); the menu lens is excluded
+  assert.deepEqual(o.phases.map((p) => p.phase), ['Linea', 'Assaggio', 'Integrazione'])
 })
 
 test('tabelle: righe principali presenti', () => {
   const r = spawnSync(process.execPath, [SCRIPT, fakeRun()], { encoding: 'utf8' })
   assert.equal(r.status, 0, r.stderr)
-  assert.match(r.stdout, /Run wf_test-1 \(brigata-servizio, completed\): 10 min, 4 agenti/)
+  assert.match(r.stdout, /Run wf_test-1 \(brigata-servizio, completed\): 10 min, 6 agenti/)
   assert.match(r.stdout, /Gruppi della Linea/)
   assert.match(r.stdout, /Durata media delle build per contesa/)
 })
@@ -80,7 +86,7 @@ test('--save: un record per run, sostituito se il run è già nello storico', ()
   assert.equal(rec.task, 'task')
   const g1 = rec.groups.find((g) => g.id === 'g1')
   assert.deepEqual([g1.station, g1.files, g1.tests, g1.status, g1.stationMinutes, g1.commisMinutes, g1.passeMinutes, g1.fixes],
-    ['partie', 2, 1, 'servibile', 2.2, 0.5, 1, 0])
+    ['partie', 2, 1, 'servibile', 2.2, 0.7, 1, 0]) // commis 30 s + 10 s
   assert.equal(g1.chainMinutes, 3.3)
   const g9 = rec.groups.find((g) => g.id === 'g9')
   assert.equal(g9.chainMinutes, null) // planned but never ran

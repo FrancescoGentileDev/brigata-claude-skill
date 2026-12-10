@@ -79,6 +79,10 @@ for (const f of fs.readdirSync(agentsDir).filter((x) => /^agent-.*\.jsonl$/.test
         if (c.type === 'tool_result' && pending.has(c.tool_use_id)) {
           const b = pending.get(c.tool_use_id)
           pending.delete(c.tool_use_id)
+          // The commis checker carries the build command after `--` but runs it only when the station's
+          // reports cannot be reused: its JSON says which (source "reports" = no build).
+          const text = typeof c.content === 'string' ? c.content : JSON.stringify(c.content || '')
+          if (/verifica-report\.mjs/.test(b.cmd) && /\\?"source\\?":\s*\\?"reports/.test(text)) continue
           builds.push({ start: b.start, end: ts, cmd: b.cmd })
         }
       }
@@ -150,6 +154,7 @@ for (const a of agents) {
 const groupOf = (label) => {
   let m
   if ((m = /^commis:test:([^:]+):/.exec(label))) return m[1]
+  if (/^passe:[^:]+:r\d+$/.test(label)) return null // menu cold-review lens, not a servizio group
   if ((m = /^(?:passe|tournant):([^:]+)(?::.*)?$/.exec(label))) return m[1]
   if ((m = /^(?:partie|poissonnier|saucier|patissier):([^:]+)$/.exec(label))) return m[1]
   return null
