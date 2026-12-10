@@ -1,0 +1,543 @@
+export const meta = {
+  name: 'brigata-servizio',
+  description: 'Brigata: implementa un piano approvato con stazioni parallele in worktree, test, review, recupero, integrazione, pulizia e bozze di conoscenza',
+  whenToUse: 'Seconda fase di /brigata, solo dopo il sì dell\'utente al piano di brigata-menu',
+  phases: [
+    { title: 'Fondamenta', detail: 'boucher sul worktree della task' },
+    { title: 'Linea', detail: 'per gruppo: stazione → commis test → passe → tournant se serve' },
+    { title: 'Integrazione', detail: 'sous-chef opus/high: merge, file riservati, sola compilazione', model: 'opus' },
+    { title: 'Suite', detail: 'commis haiku/low: suite completa, in parallelo a passe finale e garde manger' },
+    { title: 'Passe finale', detail: 'passe opus/high: diff completo a 4 lenti, in parallelo alla suite', model: 'opus' },
+    { title: 'Garde manger', detail: 'garde manger sonnet/medium: bozze di conoscenza da approvare' },
+    { title: 'Plongeur', detail: 'plongeur haiku/low: rimuove worktree e branch dei gruppi integrati' },
+  ],
+}
+
+// args: {
+//   repo, taskName, taskDir, baseBranch,
+//   taskWorktree,          // task worktree, already created by the chef on taskBranch
+//   taskBranch,            // e.g. feat-<task-name>
+//   worktreeRoot,          // dir for group worktrees
+//   worktreePrefix,        // e.g. BE-<task-name>
+//   plan,                  // plan returned by brigata-menu and approved by the user
+//   verifyGroup?, verifyFull?   // verify commands; {tests} replaced by the group tests
+//   verifyCompile?         // compile main + test sources, no tests: the sous-chef runs only this after merging
+//   skillDir?              // folder of this skill (verifica-report.mjs); default C:/Users/f.gentile/.claude/skills/brigata
+//   testSeparator?         // joins {tests}: ',' default (Maven -Dtest), ' ' for node --test / pytest
+//   worktreeSetup?         // command run in every new worktree (e.g. pnpm install)
+//   stack?                 // java | kotlin | typescript | angular | react | vue | python | go | rust | cpp | csharp:
+//                          // picks reviewer and build resolver (STACK_AGENTS)
+//   agents?                // agentType per role (Agent tool registry, e.g. ECC); null = default workflow subagent
+//   stations?              // per station: { rules?, verifyGroup?, agentType? } from the project
+//   plongeurExtra?         // extra project cleanup after integration (e.g. generated dirs)
+//   knowledge?             // knowledge sources the garde manger checks against the diff
+//   docLanguage?           // language of human-facing output; default: the project's language
+// }
+// Prompts are terse English (internal channel). Logs and meta stay Italian: the user reads them.
+const A = args || {}
+for (const k of ['repo', 'taskName', 'taskDir', 'baseBranch', 'taskWorktree', 'taskBranch', 'worktreeRoot', 'worktreePrefix', 'plan']) {
+  if (!A[k]) throw new Error(`arg mancante: ${k}`)
+}
+const plan = A.plan
+const groups = plan.groups || []
+// Global defaults per stack: projects never repeat them; args.agents overrides single keys.
+const STACK_AGENTS = {
+  java: { reviewGruppo: 'java-reviewer', correzioneBuild: 'java-build-resolver' },
+  kotlin: { reviewGruppo: 'kotlin-reviewer', correzioneBuild: 'kotlin-build-resolver' },
+  typescript: { reviewGruppo: 'typescript-reviewer', correzioneBuild: 'build-error-resolver' },
+  angular: { reviewGruppo: 'typescript-reviewer', correzioneBuild: 'build-error-resolver' },
+  react: { reviewGruppo: 'react-reviewer', correzioneBuild: 'react-build-resolver' },
+  vue: { reviewGruppo: 'vue-reviewer', correzioneBuild: 'build-error-resolver' },
+  python: { reviewGruppo: 'python-reviewer', correzioneBuild: 'build-error-resolver' },
+  go: { reviewGruppo: 'go-reviewer', correzioneBuild: 'go-build-resolver' },
+  rust: { reviewGruppo: 'rust-reviewer', correzioneBuild: 'rust-build-resolver' },
+  cpp: { reviewGruppo: 'cpp-reviewer', correzioneBuild: 'cpp-build-resolver' },
+  csharp: { reviewGruppo: 'csharp-reviewer', correzioneBuild: 'build-error-resolver' },
+}
+const stackAgents = STACK_AGENTS[String(A.stack || '').toLowerCase()] || {}
+if (A.stack && !STACK_AGENTS[String(A.stack).toLowerCase()]) log(`stack "${A.stack}" sconosciuto: reviewer e resolver generici`)
+const AGENTS = {
+  correzioneBuild: 'build-error-resolver', // cook fixing compilation
+  reviewGruppo: 'code-reviewer',           // group passe
+  passeFinaleSicurezza: 'security-reviewer',
+  passeFinaleTest: 'pr-test-analyzer',      // do tests really prove behavior?
+  passeFinaleErrori: 'silent-failure-hunter', // swallowed errors, bad fallbacks, retry
+  ...stackAgents,
+  ...(A.agents || {}),
+}
+if (!(A.agents && A.agents.passeFinalePiano !== undefined)) AGENTS.passeFinalePiano = AGENTS.reviewGruppo // default = group reviewer
+const as = (role) => (AGENTS[role] ? { agentType: AGENTS[role] } : {})
+
+// A specialized agent missing or failing must not drop the step: retry on the default subagent.
+const call = async (prompt, opts = {}) => {
+  if (!opts.agentType) return agent(prompt, opts)
+  let r = null
+  try { r = await agent(prompt, opts) } catch (e) { log(`${opts.label}: agentType ${opts.agentType} fallito (${e && e.message ? e.message : e}), riprovo sul subagente di default`) }
+  if (r !== null && r !== undefined) return r
+  const { agentType, ...rest } = opts
+  log(`${opts.label}: ripiego dal tipo ${agentType} al subagente di default`)
+  return agent(prompt, rest)
+}
+const TASK_MD = `${A.taskDir}/task.md`
+const WALK_MD = `${A.taskDir}/walkthrough.md`
+const CTX_MD = `${A.taskDir}/contesto.md`
+const KB_MD = `${A.taskDir}/conoscenza-bozze.md`
+const DOC_LANG = A.docLanguage || 'the project language (same as AGENTS.md/CLAUDE.md and existing docs)'
+
+// Language rules. Internal = agent to agent. External = read by humans.
+const INTERNAL = `Style for internal output (return values, JSON string fields, notes for other agents): terse English,
+fragments ok, no filler. Keep exact: not/never/no/only/except, paths, code, commands, numbers, errors.
+If a compressed line could be read two ways, write a full sentence.`
+const EXTERNAL = `Human-facing output (code comments, commit messages, docs): ${DOC_LANG}, full clear prose,
+project conventions. Never terse style there.`
+
+// Stations: generic rules; the project adds its own via args.stations[<station>].
+const STATIONS = {
+  boucher: { name: 'boucher', rules: 'You cut raw material for everyone: entities, DTOs, interfaces, base schema. No business logic: other groups build on your work, so signatures and names exactly as in the plan.' },
+  partie: { name: 'chef de partie', rules: '' },
+  poissonnier: { name: 'poissonnier', floor: 'delicato', rules: 'Delicate station: schema + data migrations. Every schema change = versioned migration, reversible where possible. Check volumes and query plans read-only before writing; never write to shared DBs. Report locks, estimated duration, indexes.' },
+  saucier: { name: 'saucier', floor: 'delicato', rules: 'You bind services: events, queues, workflow/BPMN, integrations. For every event or process touched, report channel, payload, producer, consumer, retry, idempotency, start and end state, correlation key. Never lose a message silently.' },
+  patissier: { name: 'pâtissier', rules: 'Frontend station: follow the project frontend rules and verify commands (types, i18n, build). No backend changes.' },
+}
+const station = (k) => {
+  const base = STATIONS[k] || STATIONS.partie
+  const proj = (A.stations && A.stations[k]) || {}
+  return { ...base, ...proj, rules: [base.rules, proj.rules].filter(Boolean).join('\n') }
+}
+const ORDER = ['meccanico', 'standard', 'delicato']
+const atLeast = (c, floor) => (floor && ORDER.indexOf(c) < ORDER.indexOf(floor) ? floor : c)
+
+const TIERS = {
+  meccanico: { model: 'sonnet', effort: 'low' },
+  standard: { model: 'sonnet', effort: 'medium' },
+  delicato: { model: 'opus', effort: 'high' },
+}
+const UP = {
+  meccanico: 'standard',
+  standard: 'delicato',
+  delicato: 'delicato',
+}
+const tier = (c) => TIERS[c] || TIERS.standard
+
+const verifyCmd = (tests, st) => (st && st.verifyGroup) || (A.verifyGroup && (tests.length || !A.verifyGroup.includes('{tests}')))
+  ? ((st && st.verifyGroup) || A.verifyGroup).replace('{tests}', tests.join((st && st.testSeparator) || A.testSeparator || ','))
+  : `the project targeted test command (AGENTS.md/CLAUDE.md) on tests: ${tests.join(', ') || '(none: compile + existing tests of touched files)'}`
+const verifyFull = A.verifyFull || 'the full project suite (AGENTS.md/CLAUDE.md)'
+// Deterministic report checker next to this script (verifica-report.mjs): reuse or run, compact JSON.
+const SKILL_DIR = A.skillDir || 'C:/Users/f.gentile/.claude/skills/brigata'
+const CHECKER = `node "${SKILL_DIR}/verifica-report.mjs"`
+// Only explicit commands can be handed to the checker; prose fallbacks stay with the commis.
+const isCommand = (c) => !/^the project /.test(c)
+const verifyCompile = A.verifyCompile || 'the project compile command for main and test sources, without running tests (AGENTS.md/CLAUDE.md)'
+// Speed: builds are the slowest step and contend for CPU when groups run in parallel.
+// Only stations, commis and the suite commis run them; reviewers never do.
+const NO_BUILD = `Never run build or test commands (mvn, gradle, npm, pytest...): the commis already ran them.
+Read code and diff only.`
+
+const REPORT_SCHEMA = {
+  type: 'object',
+  properties: {
+    blocked: { type: 'boolean' },
+    worktree: { type: 'string' },
+    branch: { type: 'string' },
+    commit: { type: 'string' },
+    files: { type: 'array', items: { type: 'string' } },
+    doubts: { type: 'array', items: { type: 'string' } },
+    reservedRequests: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['blocked', 'worktree', 'branch', 'commit', 'files', 'doubts', 'reservedRequests'],
+}
+const TEST_SCHEMA = {
+  type: 'object',
+  properties: {
+    passed: { type: 'boolean' },
+    tests: { type: 'integer' },
+    failures: { type: 'integer' },
+    errors: { type: 'integer' },
+    compileError: { type: 'boolean' },
+    details: { type: 'array', items: { type: 'string' } },
+    source: { type: 'string', enum: ['reports', 'run'] },
+  },
+  required: ['passed', 'tests', 'failures', 'errors', 'compileError', 'details'],
+}
+const REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['ok', 'da-correggere'] },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          file: { type: 'string' },
+          line: { type: 'integer' },
+          issue: { type: 'string' },
+          severity: { type: 'string', enum: ['bloccante', 'importante', 'minore'] },
+        },
+        required: ['file', 'issue', 'severity'],
+      },
+    },
+  },
+  required: ['verdict', 'findings'],
+}
+
+const INTEGRATION_SCHEMA = {
+  type: 'object',
+  properties: {
+    mergedBranches: { type: 'array', items: { type: 'string' } },
+    conflicts: { type: 'array', items: { type: 'string' } },
+    reservedChanged: { type: 'array', items: { type: 'string' } },
+    compilePassed: { type: 'boolean' },
+    compileDetails: { type: 'string' },
+    deferredChecks: { type: 'array', items: { type: 'string' } },
+    commit: { type: 'string' },
+  },
+  required: ['mergedBranches', 'conflicts', 'reservedChanged', 'compilePassed', 'compileDetails', 'deferredChecks', 'commit'],
+}
+
+const COMMON = `Common rules:
+- Read ${TASK_MD} and ${WALK_MD}: the approved plan. No design decisions: if the plan is not enough,
+  stop, set blocked=true, write the doubt.
+- Start every shell command with explicit cd into your worktree: cwd resets between commands.
+- Touch only your assigned files. Need a change to a reserved file or another group's file:
+  do not make it, write it in reservedRequests.
+- Never touch knowledge base, auto-memory or task.md. No push.
+- If ${CTX_MD} exists, read it first: task context from the communard.
+- ${INTERNAL}
+- ${EXTERNAL}`
+
+// ---------- Fondamenta ----------
+phase('Fondamenta')
+let foundations = null
+const fnd = plan.foundations
+if (fnd && fnd.files && fnd.files.length) {
+  const bo = station('boucher')
+  const t = tier(fnd.complexity)
+  foundations = await call(
+    `Role: boucher of the brigade. Implement phase A (foundations) of task "${A.taskName}".
+${bo.rules}
+Worktree: ${A.taskWorktree} (branch ${A.taskBranch}, already created).
+Assigned files: ${fnd.files.join(', ')}
+What: ${fnd.description}
+Compile, run existing tests touching these files. Then commit in the worktree, conventional message,
+scope ${A.taskName}, subject about the foundations.
+${COMMON}`,
+    { label: 'boucher:fondamenta', phase: 'Fondamenta', ...t, schema: REPORT_SCHEMA, ...(bo.agentType ? { agentType: bo.agentType } : {}) },
+  )
+  if (!foundations || foundations.blocked) {
+    return { stoppedAt: 'Fondamenta', foundations }
+  }
+} else {
+  log('nessuna fondamenta nel piano: i gruppi partono dal branch della task')
+}
+
+// ---------- Linea ----------
+const implement = (g, complexity, extra, role) => {
+  const st = station(g.station)
+  const typed = role ? as(role) : (st.agentType ? { agentType: st.agentType } : {})
+  return call(
+  `Role: ${st.name} of the brigade. Group ${g.id} "${g.title}", task "${A.taskName}".
+${st.rules}
+${extra}
+Assigned files (only these): ${g.files.join(', ')}
+Group rationale: ${g.rationale}
+${g.tests.length
+    ? `Group tests: ${g.tests.join(', ')}
+Write group tests per project test rules, implement, run only group tests:`
+    : `Plan has no tests for this group: write none. Implement, then verify with:`}
+${verifyCmd(g.tests, st)}
+Order: implement, commit in your worktree (conventional message, scope ${A.taskName}), then run the verify
+command above as your very last command, with no edits after it: the commis reuses its reports.
+Tests fail: fix, commit, run it again as last command.
+${COMMON}`,
+  { label: `${g.station || 'partie'}:${g.id}`, phase: 'Linea', ...tier(atLeast(complexity, st.floor)), schema: REPORT_SCHEMA, ...typed },
+  )
+}
+
+// The station runs the group tests as its last command: the commis reuses those reports
+// instead of rebuilding, and runs the command only when they are missing or stale.
+const runTests = (g, worktree, attempt) => {
+  const cmd = verifyCmd(g.tests, station(g.station))
+  if (isCommand(cmd)) {
+    return call(
+      `Role: commis of the brigade. Modify no files.
+Run exactly this one Bash command (it reuses the station's fresh reports or runs the tests, then prints JSON):
+${CHECKER} --worktree "${worktree}"${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} -- ${cmd}
+Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
+compileError, source. details = each failed[] as "case: message", plus errorLines if present.
+Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.
+Builds take minutes: set the Bash timeout to 600000 ms; if it still times out, run it in background and wait.
+${INTERNAL}`,
+      { label: `commis:test:${g.id}:${attempt}`, phase: 'Linea', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
+    )
+  }
+  return call(
+  `Role: commis of the brigade. Modify no files.
+Worktree ${worktree}. Verify command: ${cmd}
+1. Check the station's reports with exactly this Bash command:
+   cd "${worktree}" && git status --porcelain && echo ---FRESH--- && find target/surefire-reports -name 'TEST-*.xml' -newermt "@$(git log -1 --format=%ct)"
+   Reuse them (source = "reports") only if: nothing printed before ---FRESH--- (clean tree), and a fresh
+   TEST-*.xml is listed for every group test (${g.tests.join(', ') || 'none listed'}).
+2. Otherwise (no tests listed, dirty tree, a report missing or older than the last commit): run the verify
+   command yourself in ${worktree}, source = "run".
+Read counts from XML reports, not only console.
+No reports: tests = commands run, failures = commands with non-zero exit.
+passed = true only if no test and no command fails.
+compileError = true if failure is compile/build, not assertion.
+Report tests, failures, errors, decisive message of each failure.
+${INTERNAL}`,
+  { label: `commis:test:${g.id}:${attempt}`, phase: 'Linea', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
+  )
+}
+
+const review = (g, branch, tests) => call(
+  `Role: passe of the brigade. Adversarial review: you did not write the code.
+Repo ${A.repo}. Diff: git diff ${A.taskBranch}...${branch}
+Plan: ${TASK_MD} and ${WALK_MD}, group ${g.id} "${g.title}" (station ${g.station || 'partie'}).
+Station rules: ${station(g.station).rules || 'general project rules'}
+Commis test result: ${JSON.stringify(tests || null)}
+${NO_BUILD}
+Hunt real bugs: plan adherence, files outside the group, edge cases, permissions, backward compatibility,
+tests that do not really prove behavior. No style notes. Each issue: file, line, severity.
+verdict "da-correggere" only with at least one bloccante or importante issue.
+${INTERNAL}`,
+  { label: `passe:${g.id}`, phase: 'Linea', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as('reviewGruppo') },
+)
+
+phase('Linea')
+log(`${groups.length} gruppi in parallelo; stazione/tier: ${groups.map((g) => `${g.id}=${g.station || 'partie'}/${atLeast(g.complexity, station(g.station).floor)}`).join(', ')}`)
+const lines = await pipeline(
+  groups,
+  // 1. station cooks in its own worktree
+  (_, g) => {
+    const worktree = `${A.worktreeRoot}/${A.worktreePrefix}-${g.id}`
+    const branch = `${A.taskBranch}-${g.id}`
+    return implement(g, g.complexity,
+      `Create your worktree: git -C "${A.repo}" worktree add "${worktree}" -b ${branch} ${A.taskBranch}
+Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktreeSetup}` : ''}`)
+      .then((rep) => ({ g, rep, worktree, branch, complexity: g.complexity }))
+  },
+  // 2. commis checks tests; up to 2 fixes, tier escalation on the second
+  async (s) => {
+    if (!s.rep || s.rep.blocked) return { ...s, tests: null, status: 'bloccato' }
+    let tests = await runTests(s.g, s.worktree, 1)
+    let complexity = s.complexity
+    for (let fix = 1; fix <= 2 && tests && !tests.passed; fix++) {
+      if (fix === 2) complexity = UP[complexity] || 'delicato'
+      const rep = await implement(s.g, complexity,
+        `Existing worktree: ${s.worktree} (branch ${s.branch}). Tests fail:
+${JSON.stringify(tests.details)}
+Fix the cause, not the test, unless the test contradicts the plan.`,
+        tests.compileError ? 'correzioneBuild' : undefined)
+      if (rep) s.rep = rep
+      tests = await runTests(s.g, s.worktree, fix + 1)
+    }
+    return { ...s, tests, complexity, status: tests && tests.passed ? 'verde' : 'rosso' }
+  },
+  // 3. passe reviews the group; one fix if needed, then retest
+  async (s) => {
+    if (s.status !== 'verde') return s
+    let rv = await review(s.g, s.branch, s.tests)
+    if (rv && rv.verdict === 'da-correggere') {
+      const serious = rv.findings.filter((f) => f.severity !== 'minore')
+      await implement(s.g, UP[s.complexity] || 'delicato',
+        `Existing worktree: ${s.worktree} (branch ${s.branch}). Review found:
+${JSON.stringify(serious)}
+Fix these issues and only these.`)
+      const tests = await runTests(s.g, s.worktree, 'post-review')
+      rv = await review(s.g, s.branch, tests)
+      return { ...s, tests, review: rv, status: tests && tests.passed && rv && rv.verdict === 'ok' ? 'servibile' : 'da-rivedere' }
+    }
+    return { ...s, review: rv, status: rv ? 'servibile' : 'da-rivedere' }
+  },
+  // 4. tournant rescues red or to-review groups before handing them to the chef
+  async (s) => {
+    if (s.status !== 'rosso' && s.status !== 'da-rivedere') return s
+    const fix = await call(
+      `Role: tournant of the brigade. Rescue a station that failed. Group ${s.g.id} "${s.g.title}",
+task "${A.taskName}", station ${s.g.station || 'partie'}.
+Existing worktree: ${s.worktree} (branch ${s.branch}). Group files (only these): ${s.g.files.join(', ')}
+Last test result: ${JSON.stringify(s.tests)}
+Last review: ${JSON.stringify(s.review || null)}
+Root cause before fixing: reproduce, form hypotheses, check one at a time. Fix the cause, not the symptom;
+then commit in the worktree and run ${verifyCmd(s.g.tests, station(s.g.station))} as your very last
+command, with no edits after it: the commis reuses its reports.
+Station rules: ${station(s.g.station).rules || 'general project rules'}
+${COMMON}`,
+      { label: `tournant:${s.g.id}`, phase: 'Linea', model: 'opus', effort: 'xhigh', schema: REPORT_SCHEMA },
+    )
+    if (!fix || fix.blocked) return { ...s, tournant: fix }
+    const tests = await runTests(s.g, s.worktree, 'tournant')
+    const rv = tests && tests.passed ? await review(s.g, s.branch, tests) : null
+    const ok = tests && tests.passed && rv && rv.verdict === 'ok'
+    return { ...s, rep: fix, tests, review: rv || s.review, tournant: fix, status: ok ? 'servibile' : s.status }
+  },
+)
+
+const done = lines.filter(Boolean)
+const ready = done.filter((s) => s.status === 'servibile')
+const notReady = groups.filter((g) => !ready.some((s) => s.g.id === g.id))
+log(`servibili ${ready.length}/${groups.length}`)
+if (notReady.length) log(`NON integrati: ${notReady.map((g) => g.id).join(', ')}`)
+
+// ---------- Integrazione ----------
+phase('Integrazione')
+// Intended barrier: merging needs every group finished.
+const reservedRequests = [
+  ...(foundations ? foundations.reservedRequests : []),
+  ...done.flatMap((s) => (s.rep ? s.rep.reservedRequests : [])),
+]
+const integration = await call(
+  `Role: sous-chef of the brigade. Integrate task "${A.taskName}".
+Task worktree: ${A.taskWorktree} (branch ${A.taskBranch}). Start every command with cd there.
+1. Merge, one at a time: ${ready.map((s) => s.branch).join(', ') || '(none)'}.
+   Do not merge: ${notReady.map((g) => `${A.taskBranch}-${g.id}`).join(', ') || '(none)'}.
+2. Apply these reserved-file requests if consistent with the plan: ${JSON.stringify(reservedRequests)}
+   Plan phase C: ${plan.integration ? plan.integration.description : ''}
+3. Run only ${verifyCompile}. Fix compile errors caused by the merge.
+   Never run the full suite, package, install, a local app run or any other build: the workflow runs the
+   full suite and the final reviews right after you, in parallel. Phase C steps that are suite, review or
+   knowledge: skip them, the workflow and the chef own them. Phase C steps needing another build or a running
+   app (e.g. package, config check at build, local manual run): do not run them, list each one in
+   deferredChecks with the exact command or procedure: the chef runs them. Non-build steps (e.g. read-only
+   DB queries, static greps) you run.
+4. Commit, conventional message, scope ${A.taskName}. No push, never touch the knowledge base.
+Return: branches actually merged, conflicts and how solved, reserved files changed, compile result, deferredChecks.
+${INTERNAL}
+${EXTERNAL}`,
+  { label: 'sous-chef:integrazione', phase: 'Integrazione', model: 'opus', effort: 'high', schema: INTEGRATION_SCHEMA },
+)
+if (!integration) log('ATTENZIONE: il sous-chef non ha restituito il report di integrazione')
+else if (!integration.compilePassed) log('ATTENZIONE: compilazione dopo il merge non verde')
+if (integration && integration.deferredChecks.length) log(`controlli di fase C lasciati allo chef: ${integration.deferredChecks.length}`)
+
+// ---------- Suite, passe finale, garde manger: in parallel; plongeur after the suite ----------
+// Merging is done: the full suite, the final review and the knowledge drafts are independent.
+// The plongeur waits for the suite: plongeurExtra may delete generated dirs the suite uses.
+const runSuite = (attempt) => call(
+  isCommand(verifyFull)
+    ? `Role: commis of the brigade. Modify no files.
+Run exactly this one Bash command (full suite, then JSON over every fresh report):
+${CHECKER} --worktree "${A.taskWorktree}" --all -- ${verifyFull}
+Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
+compileError, source. details = each failed[] as "case: message", plus errorLines if present.
+Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.
+Builds take minutes: set the Bash timeout to 600000 ms; if it still times out, run it in background and wait.
+${INTERNAL}`
+    : `Role: commis of the brigade. Modify no files.
+cd into ${A.taskWorktree} and run: ${verifyFull}
+Read counts from XML reports (e.g. target/surefire-reports), not only console.
+passed = true only if no test and no command fails. compileError = true if failure is compile/build.
+Report tests, failures, errors, decisive message of each failure (test class + method + first line).
+${INTERNAL}`,
+  { label: `commis:suite:${attempt}`, phase: 'Suite', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
+)
+
+const merged = integration ? integration.mergedBranches.filter((b) => ready.some((s) => s.branch === b)) : []
+const toClean = ready.filter((s) => merged.includes(s.branch))
+const plongeur = () => {
+  if (!toClean.length && !A.plongeurExtra) {
+    log('plongeur: niente da pulire')
+    return Promise.resolve(null)
+  }
+  return call(
+    `Role: plongeur of the brigade. Clean up after service. Touch nothing else.
+Start every command with cd into ${A.taskWorktree}.
+${toClean.length ? `For each of these groups, already merged into ${A.taskBranch}:
+${toClean.map((s) => `- git worktree remove "${s.worktree}" ; git branch -d ${s.branch}`).join('\n')}
+Only "git branch -d" (never -D): if git refuses because not merged, leave it and report.
+Worktree with uncommitted changes: never force, leave it and report.` : 'No group to remove.'}
+${A.plongeurExtra ? `Project cleanup: ${A.plongeurExtra}` : ''}
+Never touch worktrees or branches of groups not listed: the chef must see them.
+Return what you removed and what you left, with reason.
+${INTERNAL}`,
+    { label: 'plongeur', phase: 'Plongeur', model: 'haiku', effort: 'low' },
+  )
+}
+
+const FINAL_LENSES = [
+  { key: 'piano', role: 'passeFinalePiano', focus: 'plan adherence, missing parts, backward compatibility of API, schema, contracts' },
+  { key: 'sicurezza', role: 'passeFinaleSicurezza', focus: 'permission on every endpoint, unvalidated input, sensitive data in logs, per-environment config' },
+  { key: 'test', role: 'passeFinaleTest', focus: 'test quality: behavior or just calls, uncovered edge cases and regressions, mocks hiding bugs' },
+  { key: 'errori', role: 'passeFinaleErrori', focus: 'swallowed errors, empty catches, fallbacks hiding failures, retry and lost messages, error propagation' },
+]
+// The garde manger works alongside the final passe: same diff, writes drafts only.
+const gardeManger = () => call(
+  `Role: garde manger of the brigade: keeper of knowledge. Task "${A.taskName}", repo ${A.repo}.
+Full diff: git diff ${A.baseBranch}...${A.taskBranch}. Plan: ${TASK_MD} and ${WALK_MD}.
+Knowledge sources: ${A.knowledge && A.knowledge.length ? A.knowledge.join(', ') : 'those named by the repo AGENTS.md/CLAUDE.md'}
+Find every knowledge fact the diff makes false or incomplete, and every new decision, root cause, open point.
+Write drafts in ${KB_MD}: per draft type (decision, correction, open point, reference), title, target file per
+project rules, ready text, source (diff file:line).
+Draft titles and text are human-facing: ${DOC_LANG}, full prose, project format. Never terse style there.
+Never modify the knowledge base, never commit: the chef approves and writes drafts.
+Return file path + list of titles. ${INTERNAL}`,
+  { label: 'garde-manger', phase: 'Garde manger', model: 'sonnet', effort: 'medium' },
+)
+
+phase('Passe finale')
+const [suiteFirst, knowledgeDrafts, ...finalsRaw] = await parallel([
+  () => runSuite(1),
+  gardeManger,
+  ...FINAL_LENSES.map((l) => () => call(
+  `Role: final passe of the brigade. Fresh agent: you did not take part in implementation.
+Repo ${A.repo}. Full diff: git diff ${A.baseBranch}...${A.taskBranch}
+Plan: ${TASK_MD} and ${WALK_MD}. Lens: ${l.focus}.
+The full suite runs in parallel with you. ${NO_BUILD}
+Report only real issues, with file, line, severity.
+${INTERNAL}`,
+  { label: `passe-finale:${l.key}`, phase: 'Passe finale', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as(l.role) },
+  ).then((r) => (r ? { lens: l.key, ...r } : null))),
+])
+const finals = finalsRaw.filter(Boolean)
+if (finals.length < FINAL_LENSES.length) log(`ATTENZIONE: passe finale ${finals.length}/${FINAL_LENSES.length} lenti (agent mancanti o falliti)`)
+if (!knowledgeDrafts) log('ATTENZIONE: il garde manger non ha prodotto le bozze di conoscenza')
+
+// Red suite: the sous-chef fixes once, the commis reruns. The final passe did not see this fix.
+let suite = suiteFirst
+let suiteFix = null
+if (!suite || !suite.passed) {
+  phase('Suite')
+  log(`suite non verde: ${suite ? `${suite.failures} failures, ${suite.errors} errors` : 'nessun report'}; correzione del sous-chef`)
+  suiteFix = await call(
+    `Role: sous-chef of the brigade. Full suite of task "${A.taskName}" is red after integration.
+Task worktree: ${A.taskWorktree} (branch ${A.taskBranch}). Start every command with cd there.
+Suite result: ${JSON.stringify(suite || null)}
+Find the root cause and fix it, not the tests, unless a test contradicts the plan.
+Run only ${verifyCompile} and the failing test classes; never the full suite: a commis reruns it after you.
+Commit, conventional message, scope ${A.taskName}. No push, never touch the knowledge base.
+${INTERNAL}
+${EXTERNAL}`,
+    { label: 'sous-chef:correzione-suite', phase: 'Suite', model: 'opus', effort: 'high', schema: REPORT_SCHEMA },
+  )
+  suite = await runSuite(2)
+  log(`suite dopo la correzione: ${suite && suite.passed ? 'verde' : 'ROSSA'}; la passe finale non ha visto la correzione`)
+}
+
+phase('Plongeur')
+const cleanup = await plongeur()
+
+return {
+  taskName: A.taskName,
+  foundations,
+  groups: done.map((s) => ({
+    id: s.g.id,
+    status: s.status,
+    branch: s.branch,
+    worktree: s.worktree,
+    tier: s.complexity,
+    tests: s.tests,
+    station: s.g.station || 'partie',
+    review: s.review,
+    tournant: s.tournant || null,
+    doubts: s.rep ? s.rep.doubts : [],
+  })),
+  notIntegrated: notReady.map((g) => g.id),
+  integration,
+  suite,
+  suiteFix,
+  cleanup,
+  finalReview: finals,
+  knowledgeDrafts,
+  knowledgeDraftsMd: KB_MD,
+}
