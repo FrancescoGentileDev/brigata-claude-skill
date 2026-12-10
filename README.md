@@ -11,6 +11,7 @@ Il repo contiene tre parti:
 | [`skill/`](skill/) | la skill: workflow `menu.js` e `servizio.js`, strumenti, test | `~/.claude/skills/brigata` |
 | [`claude-code-plugin/`](claude-code-plugin/) | marketplace locale con il plugin `brigata-live`: una riga sopra il prompt con fase, agenti al lavoro e durata dei workflow | `~/.claude/local-mods` |
 | [`vscode-extension/`](vscode-extension/) | estensione `brigata-monitor`: segue dal vivo fasi, agenti, compiti, passi e risposte | VSIX installato in VS Code |
+| [`sandbox/`](sandbox/) | progetto di prova (Java 17 + Maven, dominio "cucina") con task standard per misurare la skill run dopo run | sessione Claude Code aperta in `sandbox/` |
 
 ## La skill
 
