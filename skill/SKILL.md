@@ -166,7 +166,13 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
      visto; fallo rivedere (`java-reviewer` o il reviewer dello stack) prima del commit finale;
    - `integration.deferredChecks`: controlli di fase C che richiedono un'altra build o l'app avviata
      (package, prova locale): eseguili tu o riportali all'utente;
-   - findings della passe finale bloccanti o importanti: correggili tu o con una partie, poi rilancia i test;
+   - `finalIssues` (findings bloccanti o importanti della passe finale): correggili tu o con una partie, poi
+     rilancia i test;
+   - `minors`: la brigata non corregge i minori; il risultato li dà in una lista unica, senza doppioni, con chi
+     li ha trovati (`from`). Alla fine, dopo tutto il resto, presentali all'utente raggruppati per file e
+     **proponi la rifinitura**: un agente sonnet/medium nel worktree della task che corregge i minori scelti
+     dall'utente in un solo giro, fa commit e lancia `verifica-report --all` con `verifyFull`. Parte solo
+     con il sì dell'utente, che può anche tenerli come punti aperti o lasciarli;
    - leggi `conoscenza-bozze.md` del garde manger: verifica ogni bozza sul codice, poi scrivi la conoscenza
      secondo le regole del progetto (le bozze non sono verità);
    - spunta task.md, accorpa i commit intermedi e fai commit e push secondo le regole del progetto;

@@ -316,6 +316,15 @@ ${INTERNAL}`,
   )
 }
 
+// One scale for every passe. A real gap classed "minore" never reaches the fix loop; noise wastes the chef's time.
+const SEVERITY = `Severity, one scale:
+- bloccante: wrong behavior, data loss, security hole, build or tests broken.
+- importante: an error hidden or swallowed (silent discard, fallback masking a failure); a rule or edge case
+  of the plan with no test that would fail if it broke; a test that still passes with the bug in place.
+- minore: a real but small gap beyond the plan, e.g. an extra edge-case test, a weaker assertion on a rule
+  another test already proves.
+- Never report: style, formatting, import order, naming taste, merge order, what a formatter fixes.`
+
 const review = (g, branch, tests, attempt) => call(
   `Role: passe of the brigade. Adversarial review: you did not write the code.
 Repo ${A.repo}. Diff: git diff ${A.taskBranch}...${branch}
@@ -324,7 +333,8 @@ Station rules: ${station(g.station).rules || 'general project rules'}
 Commis test result: ${tests ? JSON.stringify(tests) : 'the commis is running the tests in parallel with you'}
 ${NO_BUILD}
 Hunt real bugs: plan adherence, files outside the group, edge cases, permissions, backward compatibility,
-tests that do not really prove behavior. No style notes. Each issue: file, line, severity.
+tests that do not really prove behavior. Each issue: file, line, severity.
+${SEVERITY}
 verdict "da-correggere" only with at least one bloccante or importante issue.
 ${INTERNAL}`,
   { label: `passe:${g.id}${attempt && attempt !== 1 ? `:${attempt}` : ''}`, phase: 'Linea', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as('reviewGruppo') },
@@ -514,6 +524,7 @@ Repo ${A.repo}. Full diff: git diff ${A.baseBranch}...${A.taskBranch}
 Plan: ${TASK_MD} and ${WALK_MD}. Lens: ${l.focus}.
 The full suite runs in parallel with you. ${NO_BUILD}
 Report only real issues, with file, line, severity.
+${SEVERITY}
 ${INTERNAL}`,
   { label: `passe-finale:${l.key}`, phase: 'Passe finale', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as(l.role) },
   ).then((r) => (r ? { lens: l.key, ...r } : null))),
@@ -543,6 +554,23 @@ ${EXTERNAL}`,
   log(`suite dopo la correzione: ${suite && suite.passed ? 'verde' : 'ROSSA'}; la passe finale non ha visto la correzione`)
 }
 
+// Minor findings are not fixed by the brigade: one deduplicated list for the chef, who proposes a polish.
+const fileKey = (f) => String(f || '').replace(/\\/g, '/').replace(/^.*?\/(src|test|tests|lib|app)\//, '$1/').toLowerCase()
+const minorMap = new Map()
+const addMinors = (from, findings) => {
+  for (const f of findings || []) {
+    if (f.severity !== 'minore') continue
+    const key = `${fileKey(f.file)}:${f.line || ''}:${String(f.issue).toLowerCase().slice(0, 50)}`
+    const m = minorMap.get(key)
+    if (m) { if (!m.from.includes(from)) m.from.push(from) } else minorMap.set(key, { file: f.file, line: f.line || null, issue: f.issue, from: [from] })
+  }
+}
+for (const s of done) addMinors(`passe:${s.g.id}`, s.review && s.review.findings)
+for (const f of finals) addMinors(`passe-finale:${f.lens}`, f.findings)
+const minors = [...minorMap.values()].sort((a, b) => fileKey(a.file).localeCompare(fileKey(b.file)) || (a.line || 0) - (b.line || 0))
+const finalIssues = finals.flatMap((f) => f.findings.filter((x) => x.severity !== 'minore').map((x) => ({ ...x, lens: f.lens })))
+log(`passe finale: ${finalIssues.length} finding bloccanti/importanti, ${minors.length} minori (lista unica per lo chef)`)
+
 phase('Plongeur')
 const cleanup = await plongeur()
 
@@ -567,6 +595,8 @@ return {
   suiteFix,
   cleanup,
   finalReview: finals,
+  finalIssues,
+  minors,
   knowledgeDrafts,
   knowledgeDraftsMd: KB_MD,
 }

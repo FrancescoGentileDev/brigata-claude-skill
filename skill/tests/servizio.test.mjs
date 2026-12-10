@@ -226,3 +226,29 @@ test('boucher: comando di compilazione, test esistenti ed exit code', async () =
   assert.match(p, /1\. COMPILE_CMD/)
   assert.match(p, /with \{tests\} = the existing test classes/)
 })
+
+test('severità: una scala sola per passe di gruppo e passe finale', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+  const passes = r.calls.filter((c) => /^passe(-finale)?:/.test(c.label))
+  assert.ok(passes.length > 0)
+  for (const c of passes) {
+    assert.match(c.prompt, /Severity, one scale:/, c.label)
+    assert.match(c.prompt, /Never report: style, formatting, import order/, c.label)
+  }
+})
+
+test('minori: lista unica senza doppioni, importanti della passe finale a parte', async () => {
+  const minor = (file, line, issue) => ({ file, line, issue, severity: 'minore' })
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (l === 'passe:g1') return { verdict: 'ok', findings: [minor('sandbox/src/test/java/ATest.java', 10, 'Total not asserted')] }
+    if (l === 'passe-finale:test') return { verdict: 'ok', findings: [minor('C:\\repo\\sandbox\\src\\test\\java\\ATest.java', 10, 'total not asserted'), minor('src/main/java/B.java', 3, 'edge case')] }
+    if (l === 'passe-finale:errori') return { verdict: 'ok', findings: [{ file: 'src/main/java/A.java', line: 5, issue: 'silent discard', severity: 'importante' }] }
+    return undefined
+  }))
+  const m = r.result.minors
+  assert.equal(m.length, 2)
+  const dup = m.find((x) => x.line === 10)
+  assert.deepEqual(dup.from, ['passe:g1', 'passe-finale:test'])
+  assert.deepEqual(r.result.finalIssues.map((x) => [x.lens, x.issue]), [['errori', 'silent discard']])
+  assert.ok(r.logs.some((l) => /1 finding bloccanti\/importanti, 2 minori/.test(l)))
+})
