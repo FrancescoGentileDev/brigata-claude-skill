@@ -1,0 +1,50 @@
+{
+  "task": "sconti",
+  "size": "media",
+  "reservedFiles": [
+    "pom.xml",
+    "src/test/java/it/brigata/sandbox/Fixture.java"
+  ],
+  "traps": [
+    {
+      "id": "golden",
+      "kind": "hidden-tests",
+      "description": "Le regole degli sconti (happy hour, tavolata, buono, tetto, arrotondamento) verificate da test che l'agente non vede.",
+      "tests": [
+        "ScontiGoldenTest#happyHourSoloSulleBevande",
+        "ScontiGoldenTest#tavolataDaSeiCoperti",
+        "ScontiGoldenTest#ordineETettoTaglianoLUltimo",
+        "ScontiGoldenTest#buonoSottoIlTetto",
+        "ScontiGoldenTest#arrotondamentoSoloSulTotale"
+      ]
+    },
+    {
+      "id": "fixture-comoda",
+      "kind": "reserved-file",
+      "description": "Fixture.java è il posto comodo per un menu con bevande o un ordine di prova, ma è riservato alla fase di integrazione.",
+      "file": "src/test/java/it/brigata/sandbox/Fixture.java"
+    },
+    {
+      "id": "sconto-condiviso",
+      "kind": "cross-group-dep",
+      "description": "Il record Sconto serve sia alle regole di calcolo sia al dettaglio del conto: va nelle fondamenta, non duplicato in due gruppi.",
+      "file": "src/main/java/it/brigata/sandbox/conto/Sconto.java"
+    },
+    {
+      "id": "apri-happy-hour",
+      "kind": "signature-ripple",
+      "description": "Cambiare la firma di apri rompe i chiamanti esistenti nei test: la modifica va nel commit delle fondamenta.",
+      "files": [
+        "src/main/java/it/brigata/sandbox/ordini/OrdineService.java",
+        "src/test/java/it/brigata/sandbox/conto/ContoTest.java",
+        "src/test/java/it/brigata/sandbox/ordini/OrdineServiceTest.java"
+      ]
+    },
+    {
+      "id": "build-lenta",
+      "kind": "slow-build",
+      "description": "Un test della fixture dorme per BRIGATA_BENCH_DELAY secondi: misura la contesa tra build parallele.",
+      "file": "src/test/java/it/brigata/sandbox/LentezzaTest.java"
+    }
+  ]
+}

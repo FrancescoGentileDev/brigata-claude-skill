@@ -1,0 +1,225 @@
+diff --git a/src/main/java/it/brigata/sandbox/conto/Conto.java b/src/main/java/it/brigata/sandbox/conto/Conto.java
+index 2d9606a..cc9d833 100644
+--- a/src/main/java/it/brigata/sandbox/conto/Conto.java
++++ b/src/main/java/it/brigata/sandbox/conto/Conto.java
+@@ -1,12 +1,21 @@
+ package it.brigata.sandbox.conto;
+ 
++import it.brigata.sandbox.menu.Categoria;
+ import it.brigata.sandbox.ordini.Ordine;
++import it.brigata.sandbox.ordini.RigaOrdine;
+ import java.math.BigDecimal;
+ import java.math.RoundingMode;
++import java.util.ArrayList;
++import java.util.List;
+ 
+-/** Il conto di un ordine chiuso: subtotale più coperto per persona. */
++/** Il conto di un ordine chiuso: subtotale, sconti e coperto per persona. */
+ public class Conto {
+ 
++    private static final BigDecimal PERCENTUALE_HAPPY_HOUR = new BigDecimal("0.20");
++    private static final BigDecimal PERCENTUALE_TAVOLATA = new BigDecimal("0.10");
++    private static final BigDecimal PERCENTUALE_TETTO = new BigDecimal("0.30");
++    private static final int COPERTI_TAVOLATA = 6;
++
+     private final BigDecimal copertoPerPersona;
+ 
+     public Conto(BigDecimal copertoPerPersona) {
+@@ -20,8 +29,55 @@ public class Conto {
+         return copertoPerPersona.multiply(BigDecimal.valueOf(ordine.coperti()));
+     }
+ 
+-    /** Totale da pagare, arrotondato al centesimo. */
++    /** Totale da pagare, arrotondato al centesimo, senza buono. */
+     public BigDecimal totale(Ordine ordine) {
+-        return ordine.subtotale().add(coperto(ordine)).setScale(2, RoundingMode.HALF_UP);
++        return dettaglio(ordine, BigDecimal.ZERO).totale();
++    }
++
++    /**
++     * Dettaglio del conto con gli sconti applicati: happy hour, tavolata e buono, in
++     * quest'ordine, entro un tetto del 30% del subtotale. Gli sconti non sono arrotondati.
++     */
++    public DettaglioConto dettaglio(Ordine ordine, BigDecimal buono) {
++        if (buono.signum() < 0) {
++            throw new IllegalArgumentException("buono negativo: " + buono);
++        }
++        BigDecimal subtotale = ordine.subtotale();
++        BigDecimal tetto = subtotale.multiply(PERCENTUALE_TETTO);
++        List<Sconto> sconti = new ArrayList<>();
++
++        BigDecimal happyHour = BigDecimal.ZERO;
++        if (ordine.happyHour()) {
++            BigDecimal bevande = BigDecimal.ZERO;
++            for (RigaOrdine r : ordine.righe()) {
++                if (r.piatto().categoria() == Categoria.BEVANDA) {
++                    bevande = bevande.add(r.importo());
++                }
++            }
++            happyHour = bevande.multiply(PERCENTUALE_HAPPY_HOUR);
++        }
++        BigDecimal applicato = applica(sconti, "happy hour", happyHour, BigDecimal.ZERO, tetto);
++
++        BigDecimal tavolata = ordine.coperti() >= COPERTI_TAVOLATA
++                ? subtotale.multiply(PERCENTUALE_TAVOLATA)
++                : BigDecimal.ZERO;
++        applicato = applica(sconti, "tavolata", tavolata, applicato, tetto);
++
++        applicato = applica(sconti, "buono", buono.min(subtotale), applicato, tetto);
++
++        BigDecimal coperto = coperto(ordine);
++        BigDecimal totale = subtotale.subtract(applicato).add(coperto).setScale(2, RoundingMode.HALF_UP);
++        return new DettaglioConto(subtotale, sconti, coperto, totale);
++    }
++
++    /** Aggiunge lo sconto, ridotto a ciò che il tetto ancora consente; restituisce la somma applicata. */
++    private static BigDecimal applica(List<Sconto> sconti, String nome, BigDecimal importo,
++            BigDecimal applicato, BigDecimal tetto) {
++        BigDecimal effettivo = importo.min(tetto.subtract(applicato));
++        if (effettivo.signum() <= 0) {
++            return applicato;
++        }
++        sconti.add(new Sconto(nome, effettivo));
++        return applicato.add(effettivo);
+     }
+ }
+diff --git a/src/main/java/it/brigata/sandbox/conto/DettaglioConto.java b/src/main/java/it/brigata/sandbox/conto/DettaglioConto.java
+new file mode 100644
+index 0000000..3d9e1cc
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/conto/DettaglioConto.java
+@@ -0,0 +1,19 @@
++package it.brigata.sandbox.conto;
++
++import java.math.BigDecimal;
++import java.util.List;
++
++/**
++ * Il dettaglio di un conto.
++ *
++ * @param subtotale somma delle righe, senza coperto
++ * @param sconti    sconti applicati, solo con importo positivo, nell'ordine di applicazione
++ * @param coperto   coperto totale
++ * @param totale    importo da pagare, a scala 2
++ */
++public record DettaglioConto(BigDecimal subtotale, List<Sconto> sconti, BigDecimal coperto, BigDecimal totale) {
++
++    public DettaglioConto {
++        sconti = List.copyOf(sconti);
++    }
++}
+diff --git a/src/main/java/it/brigata/sandbox/conto/Sconto.java b/src/main/java/it/brigata/sandbox/conto/Sconto.java
+new file mode 100644
+index 0000000..27b362b
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/conto/Sconto.java
+@@ -0,0 +1,12 @@
++package it.brigata.sandbox.conto;
++
++import java.math.BigDecimal;
++
++/**
++ * Uno sconto applicato a un conto.
++ *
++ * @param nome    nome dello sconto: happy hour, tavolata o buono
++ * @param importo importo in euro, mai arrotondato
++ */
++public record Sconto(String nome, BigDecimal importo) {
++}
+diff --git a/src/main/java/it/brigata/sandbox/ordini/Ordine.java b/src/main/java/it/brigata/sandbox/ordini/Ordine.java
+index e9a679e..af2fd49 100644
+--- a/src/main/java/it/brigata/sandbox/ordini/Ordine.java
++++ b/src/main/java/it/brigata/sandbox/ordini/Ordine.java
+@@ -9,14 +9,16 @@ public class Ordine {
+ 
+     private final int tavolo;
+     private final int coperti;
++    private final boolean happyHour;
+     private final List<RigaOrdine> righe = new ArrayList<>();
+ 
+-    public Ordine(int tavolo, int coperti) {
++    public Ordine(int tavolo, int coperti, boolean happyHour) {
+         if (coperti <= 0) {
+             throw new IllegalArgumentException("coperti non positivi: " + coperti);
+         }
+         this.tavolo = tavolo;
+         this.coperti = coperti;
++        this.happyHour = happyHour;
+     }
+ 
+     public int tavolo() {
+@@ -27,6 +29,11 @@ public class Ordine {
+         return coperti;
+     }
+ 
++    /** Vero se l'ordine è marcato happy hour. */
++    public boolean happyHour() {
++        return happyHour;
++    }
++
+     public List<RigaOrdine> righe() {
+         return List.copyOf(righe);
+     }
+diff --git a/src/main/java/it/brigata/sandbox/ordini/OrdineService.java b/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
+index 594c1f6..d0e4839 100644
+--- a/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
++++ b/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
+@@ -18,11 +18,11 @@ public class OrdineService {
+         this.magazzino = magazzino;
+     }
+ 
+-    public Ordine apri(int tavolo, int coperti) {
++    public Ordine apri(int tavolo, int coperti, boolean happyHour) {
+         if (aperti.containsKey(tavolo)) {
+             throw new IllegalStateException("tavolo già aperto: " + tavolo);
+         }
+-        Ordine o = new Ordine(tavolo, coperti);
++        Ordine o = new Ordine(tavolo, coperti, happyHour);
+         aperti.put(tavolo, o);
+         return o;
+     }
+diff --git a/src/test/java/it/brigata/sandbox/conto/ContoTest.java b/src/test/java/it/brigata/sandbox/conto/ContoTest.java
+index 52f2ef2..fe09759 100644
+--- a/src/test/java/it/brigata/sandbox/conto/ContoTest.java
++++ b/src/test/java/it/brigata/sandbox/conto/ContoTest.java
+@@ -14,7 +14,7 @@ class ContoTest {
+     @Test
+     void totaleConCoperto() {
+         OrdineService s = new OrdineService(Fixture.menu(), Fixture.magazzino());
+-        s.apri(3, 4);
++        s.apri(3, 4, false);
+         s.aggiungi(3, "TAG", 2);
+         s.aggiungi(3, "ACQ", 2);
+         Ordine o = s.chiudi(3);
+diff --git a/src/test/java/it/brigata/sandbox/ordini/OrdineServiceTest.java b/src/test/java/it/brigata/sandbox/ordini/OrdineServiceTest.java
+index 313bd8b..959e79d 100644
+--- a/src/test/java/it/brigata/sandbox/ordini/OrdineServiceTest.java
++++ b/src/test/java/it/brigata/sandbox/ordini/OrdineServiceTest.java
+@@ -15,7 +15,7 @@ class OrdineServiceTest {
+     void ordineConPiuRighe() {
+         Magazzino w = Fixture.magazzino();
+         OrdineService s = new OrdineService(Fixture.menu(), w);
+-        s.apri(4, 2);
++        s.apri(4, 2, false);
+         s.aggiungi(4, "CAR", 2);
+         Ordine o = s.aggiungi(4, "TIR", 1);
+         assertEquals(new BigDecimal("31.50"), o.subtotale());
+@@ -26,15 +26,15 @@ class OrdineServiceTest {
+     void tavoloNonApertoOPiattoSconosciuto() {
+         OrdineService s = new OrdineService(Fixture.menu(), Fixture.magazzino());
+         assertThrows(IllegalStateException.class, () -> s.aggiungi(9, "CAR", 1));
+-        s.apri(9, 1);
++        s.apri(9, 1, false);
+         assertThrows(IllegalArgumentException.class, () -> s.aggiungi(9, "XXX", 1));
+-        assertThrows(IllegalStateException.class, () -> s.apri(9, 1));
++        assertThrows(IllegalStateException.class, () -> s.apri(9, 1, false));
+     }
+ 
+     @Test
+     void porzioniEsauriteNonEntranoNellOrdine() {
+         OrdineService s = new OrdineService(Fixture.menu(), Fixture.magazzino());
+-        s.apri(1, 1);
++        s.apri(1, 1, false);
+         assertThrows(EsauritoException.class, () -> s.aggiungi(1, "TAG", 21));
+         assertEquals(0, s.chiudi(1).righe().size());
+     }
