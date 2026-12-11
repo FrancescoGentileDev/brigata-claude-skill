@@ -76,3 +76,19 @@ test('contesa delle build: media pesata sui run', () => {
 test('argomenti sbagliati: exit 2', () => {
   assert.equal(run('--budget', '0').code, 2)
 })
+
+test('maxParallel: tetto alla fascia più alta che non rallenta le build oltre 1.5x', () => {
+  const f = history([{ runId: 'r1', groups: [], buildContention: [
+    { range: '1-2', builds: 10, avgMin: 3.6 }, { range: '2-4', builds: 5, avgMin: 3.3 },
+    { range: '4-8', builds: 13, avgMin: 5.2 }, { range: '8+', builds: 31, avgMin: 8.1 },
+  ] }])
+  assert.equal(JSON.parse(run('--storico', f).stdout).maxParallel.suggested, 8)
+  assert.equal(run('--storico', f, '--max-parallel').stdout, '8\n')
+})
+
+test('maxParallel: nessun tetto se nessuna fascia rallenta o i dati sono pochi', () => {
+  const flat = history([{ runId: 'r1', groups: [], buildContention: [{ range: '1-2', builds: 5, avgMin: 3 }, { range: '8+', builds: 5, avgMin: 4 }] }])
+  assert.equal(run('--storico', flat, '--max-parallel').stdout, '')
+  const few = history([{ runId: 'r1', groups: [], buildContention: [{ range: '1-2', builds: 5, avgMin: 3 }, { range: '4-8', builds: 2, avgMin: 9 }] }])
+  assert.equal(JSON.parse(run('--storico', few).stdout).maxParallel.suggested, null)
+})

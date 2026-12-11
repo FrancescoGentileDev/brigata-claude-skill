@@ -283,9 +283,10 @@ Return the structured plan${SCRIBES ? '' : ', consistent with both files'}.`,
 )
 if (!plan) throw new Error('il sous-chef non ha prodotto il piano')
 
-if (SCRIBES) {
-  phase('Scrittura')
-  // The two docs share only the plan: they are written at the same time.
+// The two docs share only the plan: they are written at the same time. Also after every revision, so the
+// scribes stay the only writers and the docs always match the rich plan.
+const writeDocs = async (round) => {
+  const sfx = round ? `:r${round}` : ''
   const scribe = (file, what) => call(
     `Role: commis of the brigade, scribe. Write ${file} (create dir if missing) for task "${A.taskName}".
 ${what}
@@ -293,11 +294,13 @@ Sources, and the only ones: the sous-chef plan (JSON) ${JSON.stringify(plan)}
 Commis inventory (JSON): ${JSON.stringify(maps)}
 ${CTX_LINE}
 Add no fact, decision or file that is not in these sources. Do not open repo code except to check a path.
-Do not touch any other file.
+${round ? `The file already exists from an earlier version of the plan: rewrite it to match this plan, keep its
+structure, drop what the plan no longer says.
+` : ''}Do not touch any other file.
 ${EXTERNAL(file)}
 ${DOC_RULES}
 Return the file path and its line count.`,
-    { label: `commis:${file === TASK_MD ? 'task-md' : 'walkthrough'}`, phase: 'Scrittura', model: 'sonnet', effort: 'medium' },
+    { label: `commis:${file === TASK_MD ? 'task-md' : 'walkthrough'}${sfx}`, phase: 'Scrittura', model: 'sonnet', effort: 'medium' },
   )
   const written = await parallel([
     () => scribe(TASK_MD, `Format: task.md of the project rules (AGENTS.md/CLAUDE.md). Steps = plan.steps as a "- [ ]" checklist.
@@ -307,6 +310,11 @@ files, tests), phase C integration with its reserved files.`),
 Each fact from plan.facts with its source. Impact sections from plan.impacts, alternatives from plan.alternatives.`),
   ])
   if (written.some((w) => !w)) throw new Error('uno scrivano non ha scritto il suo documento')
+}
+
+if (SCRIBES) {
+  phase('Scrittura')
+  await writeDocs(0)
 }
 
 const LENSES = [
@@ -335,15 +343,31 @@ ${INTERNAL}`,
   clear = verdicts.length === LENSES.length && notClear.length === 0
   log(`giro ${round}: ${verdicts.length - notClear.length}/${LENSES.length} CLEAR`)
   if (clear || round === MAX_ROUNDS) break
+  // With scribes the sous-chef revises the rich plan and writes no file: the scribes rewrite both docs.
   const revised = await call(
     `Role: sous-chef. Cold review found problems in the plan of task "${A.taskName}".
 Verdicts (JSON): ${JSON.stringify(notClear)}
-Fix ${TASK_MD} and ${WALK_MD}: close every guessed point and every bloccante/importante issue.
+${SCRIBES
+    ? `Current plan (JSON): ${JSON.stringify(plan)}
+Revise the plan: close every guessed point and every bloccante/importante issue. Write no file: two commis
+rewrite ${TASK_MD} and ${WALK_MD} from your return value alone. Return the whole plan, every field, not only
+what changed; facts with their source. Fields for the docs: ${DOC_LANG}, concise.`
+    : `Fix ${TASK_MD} and ${WALK_MD}: close every guessed point and every bloccante/importante issue.`}
+Do not touch repo code.
 ${PLAN_RULES}
 Return the updated structured plan.`,
-    { label: `sous-chef:revisione:r${round}`, phase: 'Assaggio', model: 'opus', effort: CHEF_EFFORT, schema: PLAN_SCHEMA },
+    { label: `sous-chef:revisione:r${round}`, phase: 'Assaggio', model: 'opus', effort: CHEF_EFFORT, schema: SCRIBES ? RICH_PLAN_SCHEMA : PLAN_SCHEMA },
   )
-  if (revised) plan = revised
+  if (!revised) {
+    log(`giro ${round}: il sous-chef non ha restituito la revisione, il piano resta quello di prima`)
+    continue
+  }
+  plan = revised
+  if (SCRIBES) {
+    phase('Scrittura')
+    await writeDocs(round)
+    phase('Assaggio')
+  }
 }
 
 return { taskName: A.taskName, size: SIZE, scribes: SCRIBES, taskMd: TASK_MD, walkthroughMd: WALK_MD, contextMd: context ? CTX_MD : null, clear, plan, rounds }

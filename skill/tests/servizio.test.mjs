@@ -5,7 +5,7 @@ import { runWorkflow, readMeta, overlapped } from './_harness.mjs'
 const ARGS = () => ({
   repo: 'REPO', taskName: 'task', taskDir: 'DIR', baseBranch: 'main',
   taskWorktree: 'TW', taskBranch: 'feat-task', worktreeRoot: 'WR', worktreePrefix: 'P',
-  stack: 'java',
+  stack: 'java', skillDir: '/SKILL',
   verifyGroup: 'GROUP_CMD -Dtest={tests}', verifyFull: 'FULL_CMD', verifyCompile: 'COMPILE_CMD',
   plan: {
     foundations: { files: ['F.java'], description: 'entities', complexity: 'standard' },
@@ -112,13 +112,15 @@ test('verify senza comando esplicito: il commis riceve le istruzioni in prosa', 
   assert.doesNotMatch(r.byLabel('commis:suite:1')[0].prompt, /verifica-report/)
 })
 
-test('test rossi una volta: correzione della stazione, poi commis e passe di nuovo in parallelo', async () => {
+test('test rossi una volta: correzione della stazione, poi i test e solo da verdi la passe', async () => {
   const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'commis:test:g1:1' ? RED : undefined)))
   const g1 = r.result.groups.find((g) => g.id === 'g1')
   assert.equal(g1.status, 'servibile')
   assert.equal(r.byLabel('partie:g1').length, 2)
   assert.match(r.byLabel('partie:g1')[1].prompt, /Tests fail/)
-  assert.ok(overlapped(r.byLabel('commis:test:g1:2')[0], r.byLabel('passe:g1:2')[0]))
+  const passe = r.byLabel('passe:g1:2')[0]
+  assert.ok(passe.start > r.byLabel('commis:test:g1:2')[0].end, 'la passe deve aspettare i test verdi')
+  assert.match(passe.prompt, /Commis test result: \{"passed":true/)
 })
 
 test('test rossi tre volte: tier alzato alla seconda correzione, poi tournant che salva il gruppo', async () => {
@@ -128,6 +130,8 @@ test('test rossi tre volte: tier alzato alla seconda correzione, poi tournant ch
   assert.equal(fixes[1].opts.model, 'sonnet')
   assert.equal(fixes[2].opts.model, 'opus') // standard → delicato
   assert.equal(r.byLabel('tournant:g1')[0].opts.effort, 'xhigh')
+  assert.deepEqual(r.labels.filter((l) => /^passe:g1/.test(l)), ['passe:g1', 'passe:g1:tournant'], 'nessuna review sui tentativi rossi')
+  assert.match(r.byLabel('tournant:g1')[0].prompt, /made before the last fixes/)
   assert.ok(overlapped(r.byLabel('commis:test:g1:tournant')[0], r.byLabel('passe:g1:tournant')[0]))
   assert.equal(r.result.groups.find((g) => g.id === 'g1').status, 'servibile')
 })
@@ -251,4 +255,83 @@ test('minori: lista unica senza doppioni, importanti della passe finale a parte'
   assert.deepEqual(dup.from, ['passe:g1', 'passe-finale:test'])
   assert.deepEqual(r.result.finalIssues.map((x) => [x.lens, x.issue]), [['errori', 'silent discard']])
   assert.ok(r.logs.some((l) => /1 finding bloccanti\/importanti, 2 minori/.test(l)))
+})
+
+test('skillDir mancante: errore esplicito; backslash normalizzati nel comando del commis', async () => {
+  const a = ARGS()
+  delete a.skillDir
+  await assert.rejects(runWorkflow('servizio.js', a, kitchen()), /arg mancante: skillDir/)
+  const r = await runWorkflow('servizio.js', { ...ARGS(), skillDir: 'C:\\skills\\brigata\\' }, kitchen())
+  assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /node "C:\/skills\/brigata\/verifica-report\.mjs"/)
+})
+
+test('skillDir relativo e maxParallel non valido: errore prima di lanciare agenti', async () => {
+  await assert.rejects(runWorkflow('servizio.js', { ...ARGS(), skillDir: '~/.claude/skills/brigata' }, kitchen()), /skillDir deve essere un percorso assoluto/)
+  await assert.rejects(runWorkflow('servizio.js', { ...ARGS(), maxParallel: 'due' }, kitchen()), /maxParallel deve essere un intero/)
+  const r = await runWorkflow('servizio.js', { ...ARGS(), maxParallel: '1' }, kitchen())
+  assert.ok(r.logs.some((l) => /al massimo 1 agenti con build/.test(l)))
+})
+
+test('verdi dopo la correzione ma review mancante: da rivedere, il tournant sa che la review è vecchia', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (l === 'commis:test:g1:1') return RED
+    if (l === 'passe:g1:2') return null
+    return undefined
+  }))
+  const t = r.byLabel('tournant:g1')
+  assert.equal(t.length, 1)
+  assert.match(t[0].prompt, /made before the last fixes/)
+  assert.equal(r.result.groups.find((g) => g.id === 'g1').status, 'servibile')
+})
+
+test('correzione dopo la review: dubbi e richieste sui file riservati di ogni giro arrivano all\'integrazione', async () => {
+  let n = 0
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (l === 'passe:g2' && n++ === 0) return { verdict: 'da-correggere', findings: [{ file: 'B.java', line: 3, issue: 'npe', severity: 'importante' }] }
+    if (l === 'saucier:g2') return { ...REPORT, doubts: [`d${n}`], reservedRequests: [`pom${n}`] }
+    return undefined
+  }))
+  const g2 = r.result.groups.find((g) => g.id === 'g2')
+  assert.deepEqual(g2.doubts, ['d0', 'd1'])
+  assert.match(r.byLabel('sous-chef:integrazione')[0].prompt, /"pom0","pom1"/)
+})
+
+test('da-correggere con soli minori: nessuna correzione, gruppo servibile, avviso nel log', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'passe:g1'
+    ? { verdict: 'da-correggere', findings: [{ file: 'A.java', line: 1, issue: 'nit', severity: 'minore' }] }
+    : undefined)))
+  assert.equal(r.byLabel('partie:g1').length, 1)
+  assert.equal(r.byLabel('tournant:g1').length, 0)
+  assert.equal(r.result.groups.find((g) => g.id === 'g1').status, 'servibile')
+  assert.ok(r.logs.some((l) => /passe:g1: "da-correggere" con soli minori/.test(l)))
+  assert.equal(r.result.minors.length, 1)
+})
+
+test('verify senza comando esplicito: il commis cerca i report in reportsDir', async () => {
+  const a = { ...ARGS(), reportsDir: 'sandbox/target/surefire-reports' }
+  delete a.verifyGroup
+  delete a.verifyFull
+  const r = await runWorkflow('servizio.js', a, kitchen())
+  assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /find "sandbox\/target\/surefire-reports" -name/)
+  assert.match(r.byLabel('commis:suite:1')[0].prompt, /XML reports \(sandbox\/target\/surefire-reports\)/)
+  const d = await runWorkflow('servizio.js', (() => { const x = ARGS(); delete x.verifyGroup; return x })(), kitchen())
+  assert.match(d.byLabel('commis:test:g1:1')[0].prompt, /find "target\/surefire-reports" -name/)
+})
+
+test('maxParallel 1: stazioni, commis e tournant con build mai sovrapposti; le passe sì', async () => {
+  const r = await runWorkflow('servizio.js', { ...ARGS(), maxParallel: 1 }, kitchen((l) => (l === 'commis:test:g1:1' ? RED : undefined)))
+  const builders = r.calls.filter((c) => /^(partie|saucier|commis:test|tournant):/.test(c.label))
+  for (const a of builders) for (const b of builders) if (a !== b) assert.ok(!overlapped(a, b), `${a.label} e ${b.label} sovrapposti`)
+  assert.ok(r.calls.some((c) => c.label.startsWith('passe:') && builders.some((b) => overlapped(b, c))), 'la passe deve poter girare accanto a una build')
+  assert.deepEqual(r.result.groups.map((g) => g.status), ['servibile', 'servibile'])
+  assert.ok(r.logs.some((l) => /al massimo 1 agenti con build/.test(l)))
+})
+
+test('maxParallel: un agente che fallisce rilascia il posto', async () => {
+  const r = await runWorkflow('servizio.js', { ...ARGS(), maxParallel: 1 }, kitchen((l) => {
+    if (l === 'partie:g1') throw new Error('crash')
+    return undefined
+  }))
+  assert.deepEqual(r.result.notIntegrated, ['g1'])
+  assert.equal(r.result.groups.find((g) => g.id === 'g2').status, 'servibile')
 })

@@ -138,3 +138,23 @@ test('scribes: false riporta al sous-chef che scrive i documenti', async () => {
   assert.ok(!chef.opts.schema.required.includes('facts'))
   assert.equal(r.result.scribes, false)
 })
+
+test('revisione con gli scrivani: piano ricco, nessun file del sous-chef, documenti riscritti prima del giro dopo', async () => {
+  const r = await runWorkflow('menu.js', ARGS(), kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
+  const rev = r.byLabel('sous-chef:revisione:r1')[0]
+  assert.ok(rev.opts.schema.required.includes('alternatives'), 'la revisione deve restituire il piano ricco')
+  assert.match(rev.prompt, /Current plan \(JSON\): \{"summary"/)
+  assert.match(rev.prompt, /Write no file/)
+  const i = (l) => r.labels.indexOf(l)
+  assert.ok(i('sous-chef:revisione:r1') < i('commis:task-md:r1'))
+  assert.ok(i('commis:walkthrough:r1') < i('passe:confini:r2'))
+  assert.match(r.byLabel('commis:task-md:r1')[0].prompt, /rewrite it to match this plan/)
+})
+
+test('revisione con scribes: false: il sous-chef corregge i file, schema semplice, nessuno scrivano', async () => {
+  const r = await runWorkflow('menu.js', { ...ARGS(), scribes: false }, kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
+  const rev = r.byLabel('sous-chef:revisione:r1')[0]
+  assert.ok(!rev.opts.schema.required.includes('alternatives'))
+  assert.match(rev.prompt, /Fix DIR\/task\.md and DIR\/walkthrough\.md/)
+  assert.equal(r.labels.filter((l) => /^commis:(task-md|walkthrough)/.test(l)).length, 0)
+})

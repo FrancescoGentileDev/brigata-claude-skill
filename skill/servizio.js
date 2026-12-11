@@ -22,7 +22,9 @@ export const meta = {
 //   plan,                  // plan returned by brigata-menu and approved by the user
 //   verifyGroup?, verifyFull?   // verify commands; {tests} replaced by the group tests
 //   verifyCompile?         // compile main + test sources, no tests: the sous-chef runs only this after merging
-//   skillDir?              // folder of this skill (verifica-report.mjs); default C:/Users/f.gentile/.claude/skills/brigata
+//   skillDir               // folder of this skill (verifica-report.mjs): the chef passes it, a script cannot find its own path
+//   maxParallel?           // optional cap on build-running agents at once (stations, commis, tournant); default no cap.
+//                          // Builds on one machine contend for CPU: calibrazione.mjs suggests a value from past runs
 //   reportsDir?            // test XML reports relative to the worktree (e.g. sandbox/target/surefire-reports in a
 //                          // monorepo); default target/surefire-reports
 //   testSeparator?         // joins {tests}: ',' default (Maven -Dtest), ' ' for node --test / pytest
@@ -37,7 +39,7 @@ export const meta = {
 // }
 // Prompts are terse English (internal channel). Logs and meta stay Italian: the user reads them.
 const A = args || {}
-for (const k of ['repo', 'taskName', 'taskDir', 'baseBranch', 'taskWorktree', 'taskBranch', 'worktreeRoot', 'worktreePrefix', 'plan']) {
+for (const k of ['repo', 'taskName', 'taskDir', 'baseBranch', 'taskWorktree', 'taskBranch', 'worktreeRoot', 'worktreePrefix', 'plan', 'skillDir']) {
   if (!A[k]) throw new Error(`arg mancante: ${k}`)
 }
 const plan = A.plan
@@ -131,14 +133,34 @@ const verifyCmd = (tests, st) => (st && st.verifyGroup) || (A.verifyGroup && (te
   : `the project targeted test command (AGENTS.md/CLAUDE.md) on tests: ${tests.join(', ') || '(none: compile + existing tests of touched files)'}`
 const verifyFull = A.verifyFull || 'the full project suite (AGENTS.md/CLAUDE.md)'
 // Deterministic report checker next to this script (verifica-report.mjs): reuse or run, compact JSON.
-const SKILL_DIR = A.skillDir || 'C:/Users/f.gentile/.claude/skills/brigata'
+const SKILL_DIR = String(A.skillDir).replace(/\\/g, '/').replace(/\/+$/, '')
+// A relative or ~ path breaks every commis command and burns fix rounds on green code: refuse it up front.
+if (!/^([A-Za-z]:)?\//.test(SKILL_DIR)) throw new Error(`skillDir deve essere un percorso assoluto: ${A.skillDir}`)
 const CHECKER = `node "${SKILL_DIR}/verifica-report.mjs"`
 // Only explicit commands can be handed to the checker; prose fallbacks stay with the commis.
 const isCommand = (c) => !/^the (full )?project /.test(c)
+const REPORTS_DIR = A.reportsDir || 'target/surefire-reports'
 const REPORTS = A.reportsDir ? ` --reports "${A.reportsDir}"` : ''
 const verifyCompile = A.verifyCompile || 'the project compile command for main and test sources, without running tests (AGENTS.md/CLAUDE.md)'
 // Speed: builds are the slowest step and contend for CPU when groups run in parallel.
 // Only stations, commis and the suite commis run them; reviewers never do.
+// Optional cap on agents that run builds at once. Slot released in finally: a failing agent never holds it.
+const MAX_PARALLEL = A.maxParallel === undefined || A.maxParallel === null || A.maxParallel === '' ? 0 : Number(A.maxParallel)
+if (!Number.isInteger(MAX_PARALLEL) || MAX_PARALLEL < 0) throw new Error(`maxParallel deve essere un intero >= 1: ${A.maxParallel}`)
+let freeSlots = MAX_PARALLEL
+const waiting = []
+const withSlot = async (fn) => {
+  if (!MAX_PARALLEL) return fn()
+  if (freeSlots > 0) freeSlots--
+  else await new Promise((resolve) => waiting.push(resolve))
+  try {
+    return await fn()
+  } finally {
+    const next = waiting.shift()
+    if (next) next()
+    else freeSlots++
+  }
+}
 const NO_BUILD = `Never run build or test commands (mvn, gradle, npm, pytest...): the commis runs them.
 Read code and diff only.`
 
@@ -257,7 +279,7 @@ Never run, edit or commit in the task worktree.`
 const implement = (g, complexity, extra, role) => {
   const st = station(g.station)
   const typed = role ? as(role) : (st.agentType ? { agentType: st.agentType } : {})
-  return call(
+  return withSlot(() => call(
   `Role: ${st.name} of the brigade. Group ${g.id} "${g.title}", task "${A.taskName}".
 ${st.rules}
 ${SCOPE(g)}
@@ -274,12 +296,12 @@ command above as your very last command, with no edits after it: the commis reus
 Tests fail: fix, commit, run it again as last command.
 ${COMMON}`,
   { label: `${g.station || 'partie'}:${g.id}`, phase: 'Linea', ...tier(atLeast(complexity, st.floor)), schema: REPORT_SCHEMA, ...typed },
-  )
+  ))
 }
 
 // The station runs the group tests as its last command: the commis reuses those reports
 // instead of rebuilding, and runs the command only when they are missing or stale.
-const runTests = (g, worktree, attempt) => {
+const runTests = (g, worktree, attempt) => withSlot(() => {
   const cmd = verifyCmd(g.tests, station(g.station))
   if (isCommand(cmd)) {
     return call(
@@ -301,7 +323,7 @@ ${INTERNAL}`,
 ${SCOPE(g)}
 Worktree ${worktree}. Verify command: ${cmd}
 1. Check the station's reports with exactly this Bash command:
-   cd "${worktree}" && git status --porcelain && echo ---FRESH--- && find target/surefire-reports -name 'TEST-*.xml' -newermt "@$(git log -1 --format=%ct)"
+   cd "${worktree}" && git status --porcelain && echo ---FRESH--- && find "${REPORTS_DIR}" -name 'TEST-*.xml' -newermt "@$(git log -1 --format=%ct)"
    Reuse them (source = "reports") only if: nothing printed before ---FRESH--- (clean tree), and a fresh
    TEST-*.xml is listed for every group test (${g.tests.join(', ') || 'none listed'}).
 2. Otherwise (no tests listed, dirty tree, a report missing or older than the last commit): run the verify
@@ -314,7 +336,7 @@ Report tests, failures, errors, decisive message of each failure.
 ${INTERNAL}`,
   { label: `commis:test:${g.id}:${attempt}`, phase: 'Linea', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
   )
-}
+})
 
 // One scale for every passe. A real gap classed "minore" never reaches the fix loop; noise wastes the chef's time.
 const SEVERITY = `Severity, one scale:
@@ -340,7 +362,26 @@ ${INTERNAL}`,
   { label: `passe:${g.id}${attempt && attempt !== 1 ? `:${attempt}` : ''}`, phase: 'Linea', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as('reviewGruppo') },
 )
 
+// Gate on the findings, not on the verdict: "da-correggere" with only minor findings is not a fix.
+const seriousOf = (rv) => (rv && rv.findings ? rv.findings.filter((f) => f.severity !== 'minore') : [])
+const reviewOk = (rv) => Boolean(rv) && seriousOf(rv).length === 0
+const noteMinorOnly = (g, rv) => {
+  if (rv && rv.verdict === 'da-correggere' && reviewOk(rv)) log(`passe:${g.id}: "da-correggere" con soli minori, trattato come ok`)
+}
+// Every fix round returns a new report: doubts and reserved-file requests of earlier rounds must survive.
+const uniq = (xs) => [...new Set(xs)]
+const mergeRep = (prev, next) => {
+  if (!next) return prev
+  if (!prev) return next
+  return {
+    ...next,
+    doubts: uniq([...(prev.doubts || []), ...(next.doubts || [])]),
+    reservedRequests: uniq([...(prev.reservedRequests || []), ...(next.reservedRequests || [])]),
+  }
+}
+
 phase('Linea')
+if (MAX_PARALLEL) log(`al massimo ${MAX_PARALLEL} agenti con build alla volta (maxParallel)`)
 log(`${groups.length} gruppi in parallelo; stazione/tier: ${groups.map((g) => `${g.id}=${g.station || 'partie'}/${atLeast(g.complexity, station(g.station).floor)}`).join(', ')}`)
 const lines = await pipeline(
   groups,
@@ -353,8 +394,9 @@ const lines = await pipeline(
 Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktreeSetup}` : ''}`)
       .then((rep) => ({ g, rep, worktree, branch, complexity: g.complexity }))
   },
-  // 2. commis tests and passe reviews in parallel; up to 2 test fixes (tier up on the second),
-  //    then at most one review fix. A review done on a red build is replaced: the fix changes the diff.
+  // 2. commis tests and passe review in parallel on the first attempt; up to 2 test fixes (tier up on the
+  //    second), each followed by the tests alone: the review waits for green, since every fix changes the diff.
+  //    Then at most one review fix, checked by tests and review in parallel.
   async (s) => {
     if (!s.rep || s.rep.blocked) return { ...s, tests: null, status: 'bloccato' }
     const check = (attempt) => parallel([
@@ -362,6 +404,7 @@ Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktree
       () => review(s.g, s.branch, null, attempt),
     ])
     let [tests, rv] = await check(1)
+    let reviewFresh = true
     let complexity = s.complexity
     for (let fix = 1; fix <= 2 && tests && !tests.passed; fix++) {
       if (fix === 2) complexity = UP[complexity] || 'delicato'
@@ -370,18 +413,28 @@ Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktree
 ${JSON.stringify(tests.details)}
 Fix the cause, not the test, unless the test contradicts the plan.`,
         tests.compileError ? 'correzioneBuild' : undefined)
-      if (rep) s.rep = rep
-      ;[tests, rv] = await check(fix + 1)
+      s.rep = mergeRep(s.rep, rep)
+      tests = await runTests(s.g, s.worktree, fix + 1)
+      reviewFresh = false
+      if (tests && tests.passed) {
+        const fresh = await review(s.g, s.branch, tests, fix + 1)
+        if (fresh) { rv = fresh; reviewFresh = true }
+      }
     }
-    if (!tests || !tests.passed) return { ...s, tests, review: rv, complexity, status: 'rosso' }
-    if (rv && rv.verdict === 'da-correggere') {
-      const serious = rv.findings.filter((f) => f.severity !== 'minore')
-      await implement(s.g, UP[complexity] || 'delicato',
+    if (!tests || !tests.passed) return { ...s, tests, review: rv, reviewStale: !reviewFresh, complexity, status: 'rosso' }
+    // Green, but the review of the fixed diff never came back: the tournant reviews it.
+    if (!reviewFresh) return { ...s, tests, review: rv, reviewStale: true, complexity, status: 'da-rivedere' }
+    noteMinorOnly(s.g, rv)
+    const serious = seriousOf(rv)
+    if (serious.length) {
+      const rep = await implement(s.g, UP[complexity] || 'delicato',
         `Existing worktree: ${s.worktree} (branch ${s.branch}). Review found:
 ${JSON.stringify(serious)}
 Fix these issues and only these.`)
+      s.rep = mergeRep(s.rep, rep)
       ;[tests, rv] = await check('post-review')
-      const ok = tests && tests.passed && rv && rv.verdict === 'ok'
+      noteMinorOnly(s.g, rv)
+      const ok = tests && tests.passed && reviewOk(rv)
       return { ...s, tests, review: rv, complexity, status: ok ? 'servibile' : 'da-rivedere' }
     }
     return { ...s, tests, review: rv, complexity, status: rv ? 'servibile' : 'da-rivedere' }
@@ -389,27 +442,28 @@ Fix these issues and only these.`)
   // 4. tournant rescues red or to-review groups before handing them to the chef
   async (s) => {
     if (s.status !== 'rosso' && s.status !== 'da-rivedere') return s
-    const fix = await call(
+    const fix = await withSlot(() => call(
       `Role: tournant of the brigade. Rescue a station that failed. Group ${s.g.id} "${s.g.title}",
 task "${A.taskName}", station ${s.g.station || 'partie'}.
 ${SCOPE(s.g)}
 Existing worktree: ${s.worktree} (branch ${s.branch}). Group files (only these): ${s.g.files.join(', ')}
 Last test result: ${JSON.stringify(s.tests)}
-Last review: ${JSON.stringify(s.review || null)}
+Last review${s.reviewStale ? ' (made before the last fixes: the diff has changed since)' : ''}: ${JSON.stringify(s.review || null)}
 Root cause before fixing: reproduce, form hypotheses, check one at a time. Fix the cause, not the symptom;
 then commit in the worktree and run ${verifyCmd(s.g.tests, station(s.g.station))} as your very last
 command, with no edits after it: the commis reuses its reports.
 Station rules: ${station(s.g.station).rules || 'general project rules'}
 ${COMMON}`,
       { label: `tournant:${s.g.id}`, phase: 'Linea', model: 'opus', effort: 'xhigh', schema: REPORT_SCHEMA, advisor: true },
-    )
-    if (!fix || fix.blocked) return { ...s, tournant: fix }
+    ))
+    if (!fix || fix.blocked) return { ...s, rep: mergeRep(s.rep, fix), tournant: fix }
     const [tests, rv] = await parallel([
       () => runTests(s.g, s.worktree, 'tournant'),
       () => review(s.g, s.branch, null, 'tournant'),
     ])
-    const ok = tests && tests.passed && rv && rv.verdict === 'ok'
-    return { ...s, rep: fix, tests, review: rv || s.review, tournant: fix, status: ok ? 'servibile' : s.status }
+    noteMinorOnly(s.g, rv)
+    const ok = tests && tests.passed && reviewOk(rv)
+    return { ...s, rep: mergeRep(s.rep, fix), tests, review: rv || s.review, tournant: fix, status: ok ? 'servibile' : s.status }
   },
 )
 
@@ -465,7 +519,7 @@ Builds take minutes: set the Bash timeout to 600000 ms; if it still times out, r
 ${INTERNAL}`
     : `Role: commis of the brigade. Modify no files.
 cd into ${A.taskWorktree} and run: ${verifyFull}
-Read counts from XML reports (e.g. target/surefire-reports), not only console.
+Read counts from XML reports (${REPORTS_DIR}), not only console.
 passed = true only if no test and no command fails. compileError = true if failure is compile/build.
 Report tests, failures, errors, decisive message of each failure (test class + method + first line).
 ${INTERNAL}`,

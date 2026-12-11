@@ -64,9 +64,8 @@ code --install-extension brigata-monitor-0.1.1.vsix
 
 `npm run dev` apre la webview in una sandbox Vite per svilupparla fuori da VS Code.
 
-I path in `skill/SKILL.md` e il default di `skillDir` in `skill/servizio.js` puntano a
-`C:\Users\f.gentile\.claude\skills\brigata`: su un'altra macchina vanno adattati, oppure si passa `skillDir`
-negli argomenti del servizio.
+La skill non contiene percorsi assoluti: lo chef ricava la cartella della skill (quella di `SKILL.md`) e la
+passa al servizio come `skillDir`, che è obbligatorio.
 
 Ruoli, modelli ed effort sono pensati per stare in una regola globale (`~/.claude/rules/brigata.md`);
 le regole di ogni progetto (comandi di verifica, file riservati, convenzioni) stanno nel suo `AGENTS.md`.

@@ -10,6 +10,7 @@
 //   --budget   minutes of per-file work allowed per group on top of the floor, default 12
 //   --target   alternative: wanted total chain duration per group; budget = target - floor
 //   --prompt   print only the line for menu.js args.calibration (empty if data is insufficient)
+//   --max-parallel  print only the suggested servizio.js args.maxParallel (empty = no cap suggested)
 // Exit code: 0 always (no history = defaults), 2 usage error.
 import fs from 'node:fs'
 import os from 'node:os'
@@ -53,7 +54,8 @@ const fit = (gs) => {
   return { fixed: Math.max(0, my - slope * mx), slope }
 }
 // After the station, commis and passe run in parallel: the chain waits for the slower of the two
-// (plus the tournant when one was needed). Runs before 2026-12-10 had them in series with builds in the
+// (plus the tournant when one was needed). After a test fix the passe waits for green tests: for those
+// groups the max underestimates, but they are the unlucky ones and the fixes count shows them. Runs before 2026-12-10 had them in series with builds in the
 // passe: for those this is an overestimate, which keeps the limits conservative.
 const overheadOf = (g) => Math.max(g.commisMinutes || 0, g.passeMinutes || 0) + (g.tournantMinutes || 0)
 const stats = (gs) => {
@@ -97,6 +99,28 @@ for (const r of runs) {
 }
 const buildMinutes = Object.fromEntries(Object.entries(contention).map(([k, v]) => [k, r1(v.total / v.builds)]))
 
+// Cap on build-running agents for the servizio. A build that runs slower lengthens every group chain, so the
+// cap is the top of the highest contention range whose builds stay within SLOWDOWN of the least contended
+// range. Only ranges with MIN_BUILDS builds count. Open range ("8+") still acceptable, or too little data: no cap.
+const SLOWDOWN = 1.5
+const MIN_BUILDS = 3
+const ranges = Object.entries(contention)
+  .filter(([, v]) => v.builds >= MIN_BUILDS)
+  .map(([range, v]) => ({ range, lo: Number(range.split(/[-+]/)[0]), hi: range.endsWith('+') ? null : Number(range.split('-')[1]), avgMin: v.total / v.builds }))
+  .sort((a, b) => a.lo - b.lo)
+const maxParallel = (() => {
+  if (ranges.length < 2) return { suggested: null, reason: `dati insufficienti: servono almeno 2 fasce con ${MIN_BUILDS} build` }
+  const base = ranges[0].avgMin
+  const ok = ranges.filter((r) => r.avgMin <= base * SLOWDOWN)
+  const top = ok[ok.length - 1]
+  const firstSlow = ranges.find((r) => r.avgMin > base * SLOWDOWN)
+  if (!firstSlow || top.hi === null) return { suggested: null, reason: `nessuna fascia rallenta le build oltre ${SLOWDOWN}x: nessun tetto` }
+  return {
+    suggested: top.hi,
+    reason: `build ${r1(base)} min con ${ranges[0].range} in parallelo, ${r1(top.avgMin)} con ${top.range}, ${r1(firstSlow.avgMin)} con ${firstSlow.range} (oltre ${SLOWDOWN}x)`,
+  }
+})()
+
 const prompt = enough
   ? [
     `Calibration from ${runs.length} past run(s), ${pool.groups} groups. The slowest group gates the line: keep groups balanced.`,
@@ -107,6 +131,10 @@ const prompt = enough
   ].join(' ')
   : ''
 
+if (argv.includes('--max-parallel')) {
+  process.stdout.write(maxParallel.suggested ? `${maxParallel.suggested}\n` : '')
+  process.exit(0)
+}
 if (argv.includes('--prompt')) {
   process.stdout.write(prompt ? `${prompt}\n` : '')
   process.exit(0)
@@ -122,5 +150,6 @@ console.log(JSON.stringify({
   stations,
   slowest,
   buildMinutesByConcurrency: buildMinutes,
+  maxParallel,
   prompt,
 }, null, 1))

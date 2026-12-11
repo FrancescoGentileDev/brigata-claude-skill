@@ -9,9 +9,12 @@ Invocare `/brigata` è l'opt-in dell'utente al tool Workflow: non serve chiedere
 Ruoli, modelli ed effort: `~/.claude/rules/brigata.md`. Tu sei lo chef: orchestri, parli con l'utente,
 integri la conoscenza e fai i commit finali; non implementi i gruppi.
 
-Gli script stanno accanto a questo file:
-- `C:\Users\f.gentile\.claude\skills\brigata\menu.js`
-- `C:\Users\f.gentile\.claude\skills\brigata\servizio.js`
+Gli script stanno nella cartella di questa skill, la stessa di questo SKILL.md: più sotto la chiamiamo
+`<skillDir>`. Ricavane il percorso assoluto prima di lanciare (es. `~/.claude/skills/brigata` risolto):
+- `<skillDir>/menu.js`
+- `<skillDir>/servizio.js`
+
+Il servizio non può ricavare da solo la propria cartella: passagli sempre `skillDir` negli args.
 
 Strumenti accanto agli script (Node, nessuna dipendenza):
 - `verifica-report.mjs`: lo usa il commis del servizio. Riusa i report surefire della stazione se il worktree
@@ -24,7 +27,9 @@ Strumenti accanto agli script (Node, nessuna dipendenza):
   storico; lancialo a fine servizio.
 - `calibrazione.mjs`: dallo storico stima, per stazione, costo fisso, minuti per file e attesa di commis e
   passe, e ne ricava quanti file al massimo per gruppo (budget di 12 minuti di lavoro sui file, `--budget`).
-  `node calibrazione.mjs [--prompt]`: con `--prompt` stampa la riga per `args.calibration` del menu.
+  Dalla contesa delle build ricava anche un tetto suggerito agli agenti che lanciano build insieme.
+  `node calibrazione.mjs [--prompt | --max-parallel]`: con `--prompt` stampa la riga per `args.calibration`
+  del menu, con `--max-parallel` il valore per `args.maxParallel` del servizio (vuoto: nessun tetto).
 - `tests/`: suite della skill (`npm test` o `node --test "tests/*.test.mjs"`). Lanciala dopo ogni modifica a
   script e strumenti: deve restare verde.
 
@@ -37,26 +42,28 @@ Se il tool rifiuta `scriptPath` perché `~/.claude` non è tra le cartelle di la
 
 Le regole del progetto (AGENTS.md / CLAUDE.md) prevalgono su questa skill: formati di task.md e walkthrough.md,
 cartella dei documenti di task, convenzioni dei worktree e dei branch, comandi di test, file riservati,
-commit e push. Ricavali da lì prima di lanciare. Il numero di agenti paralleli non ha limite oltre al tetto
-del tool; se il progetto ne fissa uno, vince la scelta dell'utente del 2026-12-01: nessun limite.
+commit e push. Ricavali da lì prima di lanciare. La skill non limita gli agenti paralleli oltre al tetto del
+tool; un tetto sulle build si sceglie per run con `maxParallel` (vedi Servizio).
 
 ## La brigata
 
-| Figura | Dove | Compito | model / effort |
-|---|---|---|---|
-| Chef | sessione principale | parla con l'utente, lancia i workflow, scrive conoscenza e commit | sessione |
-| Communard | menu | legge la conoscenza una volta e scrive `contesto.md` per tutti | sonnet / medium |
-| Commis | menu, servizio | inventario delle aree; scrivani di task.md e walkthrough.md, in parallelo, dal piano del sous-chef (sonnet / medium); verifica dei test del gruppo (riusa i report della stazione, rilancia solo se mancano o sono vecchi); suite completa dopo il merge | sonnet / low; haiku / low |
-| Sous-chef | menu, servizio | piano e gruppi (decide, non scrive i documenti); integrazione (merge, file riservati, sola compilazione); correzione se la suite è rossa | opus / effort dalla taglia (piccola medium, media high, grande xhigh); opus / high |
-| Passe | menu, servizio | revisione a freddo a 3 lenti; review del gruppo; passe finale a 4 lenti, in parallelo alla suite. Non lancia mai build né test | opus / high |
-| Boucher | servizio | fase A, fondamenta | tier del piano |
-| Chef de partie | servizio | gruppo di station `partie` | tier del piano |
-| Poissonnier | servizio | gruppo di station `poissonnier`: schema e migrazioni dati | almeno opus / high |
-| Saucier | servizio | gruppo di station `saucier`: eventi, code, workflow, integrazioni | almeno opus / high |
-| Pâtissier | servizio | gruppo di station `patissier`: frontend | tier del piano |
-| Tournant | servizio | gruppo rosso o da rivedere: root cause, correzione, ritest e review | opus / xhigh |
-| Plongeur | servizio | rimuove worktree e branch dei gruppi fusi, più `plongeurExtra` | haiku / low |
-| Garde manger | servizio | bozze di conoscenza in `conoscenza-bozze.md`, in parallelo alla passe finale | sonnet / medium |
+La colonna "Ruolo generico" traduce la figura per chi non conosce la brigata di cucina.
+
+| Figura | Ruolo generico | Dove | Compito | model / effort |
+|---|---|---|---|---|
+| Chef | orchestratore | sessione principale | parla con l'utente, lancia i workflow, scrive conoscenza e commit | sessione |
+| Communard | context builder | menu | legge la conoscenza una volta e scrive `contesto.md` per tutti | sonnet / medium |
+| Commis | esploratore, scrivano, test runner | menu, servizio | inventario delle aree; scrivani di task.md e walkthrough.md, in parallelo, dal piano del sous-chef (sonnet / medium); verifica dei test del gruppo (riusa i report della stazione, rilancia solo se mancano o sono vecchi); suite completa dopo il merge | sonnet / low; haiku / low |
+| Sous-chef | planner, integratore | menu, servizio | piano e gruppi (decide, non scrive i documenti); integrazione (merge, file riservati, sola compilazione); correzione se la suite è rossa | opus / effort dalla taglia (piccola medium, media high, grande xhigh); opus / high |
+| Passe | reviewer | menu, servizio | revisione a freddo a 3 lenti; review del gruppo; passe finale a 4 lenti, in parallelo alla suite. Non lancia mai build né test | opus / high |
+| Boucher | implementatore delle fondamenta | servizio | fase A, fondamenta | tier del piano |
+| Chef de partie | implementatore | servizio | gruppo di station `partie` | tier del piano |
+| Poissonnier | implementatore DB e migrazioni | servizio | gruppo di station `poissonnier`: schema e migrazioni dati | almeno opus / high |
+| Saucier | implementatore integrazioni | servizio | gruppo di station `saucier`: eventi, code, workflow, integrazioni | almeno opus / high |
+| Pâtissier | implementatore frontend | servizio | gruppo di station `patissier`: frontend | tier del piano |
+| Tournant | fixer, root cause | servizio | gruppo rosso o da rivedere: root cause, correzione, ritest e review | opus / xhigh |
+| Plongeur | cleanup | servizio | rimuove worktree e branch dei gruppi fusi, più `plongeurExtra` | haiku / low |
+| Garde manger | knowledge drafter | servizio | bozze di conoscenza in `conoscenza-bozze.md`, in parallelo alla passe finale | sonnet / medium |
 
 Il sous-chef assegna a ogni gruppo una `station`; il progetto aggiunge regole, comando di verifica e agent per
 stazione con `args.stations`, per esempio:
@@ -116,7 +123,7 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    Ogni area diventa un commis.
 3. Scrivi all'utente quanti agenti girano su quale modello, poi lancia:
    ```
-   Workflow({ scriptPath: "C:\\Users\\f.gentile\\.claude\\skills\\brigata\\menu.js",
+   Workflow({ scriptPath: "<skillDir>/menu.js",
      args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage, calibration, size } })
    ```
    `knowledge`: fonti che il communard riassume (default: quelle citate da AGENTS.md/CLAUDE.md);
@@ -137,8 +144,8 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 1. Crea tu il worktree della task e il suo branch secondo le regole del progetto.
 2. Lancia, con il piano approvato (eventualmente corretto dall'utente) in `args.plan`:
    ```
-   Workflow({ scriptPath: "C:\\Users\\f.gentile\\.claude\\skills\\brigata\\servizio.js",
-     args: { repo, taskName, taskDir, baseBranch, taskWorktree, taskBranch,
+   Workflow({ scriptPath: "<skillDir>/servizio.js",
+     args: { repo, taskName, taskDir, baseBranch, taskWorktree, taskBranch, skillDir, maxParallel,
              worktreeRoot, worktreePrefix, plan, verifyGroup, verifyFull, verifyCompile, reportsDir, worktreeSetup, stack, agents,
              stations, plongeurExtra, knowledge, docLanguage } })
    ```
@@ -148,6 +155,15 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    in una sottocartella del repo).
    `verifyCompile` compila sorgenti e test senza eseguirli: è l'unica build del sous-chef dopo il merge;
    la suite completa (`verifyFull`) la lancia un commis in parallelo a passe finale e garde manger.
+   `skillDir`: percorso assoluto della cartella di questa skill, obbligatorio (il commis vi trova
+   `verifica-report.mjs`).
+   `maxParallel` (facoltativo, default nessun tetto): quanti agenti che lanciano build (stazioni, commis dei
+   test, tournant) girano insieme; le passe non contano. Le build sulla stessa macchina si contendono la CPU
+   (e `~/.m2` o la cache condivisa se qualcuno fa install). Prima del servizio esegui
+   `node calibrazione.mjs --max-parallel` dalla cartella della skill e riporta all'utente il numero stampato
+   come "build contemporanee oltre le quali lo storico le vede rallentare". Il tetto conta agenti, non build:
+   una stazione tiene il posto anche mentre scrive codice, quindi lo stesso numero applicato agli agenti è più
+   stretto di quanto i dati dicano. Passa `maxParallel` solo se l'utente lo chiede.
    `worktreeSetup` è il comando da lanciare in ogni worktree nuovo (es. installazione delle dipendenze).
    `plongeurExtra` è la pulizia aggiuntiva del progetto dopo l'integrazione (es. cartelle generate).
    I valori di ogni progetto stanno nella sezione "Brigata" del suo AGENTS.md.
@@ -184,8 +200,11 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 Il collo di bottiglia è la build. Per questo:
 - ogni gruppo esegue i test una sola volta: la stazione li lancia come ultimo comando, dopo il commit, e il
   commis ne riusa i report XML;
-- in ogni gruppo il commis verifica i test e la passe rivede il diff in parallelo; se i test sono rossi la
-  review si rifà dopo la correzione;
+- in ogni gruppo il commis verifica i test e la passe rivede il diff in parallelo; se i test sono rossi, dopo
+  ogni correzione girano solo i test e la review si rifà una volta sola, quando tornano verdi: un gruppo
+  sfortunato non paga una review opus a ogni tentativo;
+- `maxParallel` limita le build contemporanee quando la contesa le rallenta più di quanto il parallelismo
+  faccia guadagnare;
 - passe di gruppo e passe finale non lanciano build né test;
 - dopo il merge il sous-chef compila soltanto; suite, passe finale e garde manger girano insieme, il plongeur
   dopo la suite; i controlli di fase C che chiedono un'altra build tornano allo chef (`deferredChecks`);
