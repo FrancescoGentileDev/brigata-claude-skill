@@ -735,3 +735,41 @@ test('garde manger e plongeur tipizzati; garde manger con .prev.md e i dubbi dei
   assert.deepEqual(pl.opts.schema.required, ['removed', 'left'])
   assert.deepEqual(pl.opts.schema.properties.left.items.required, ['item', 'reason'])
 })
+
+test('commis in prosa con test verdi e cause: gruppi e suite senza cause', async () => {
+  const a = ARGS()
+  delete a.verifyGroup
+  delete a.verifyFull
+  const r = await runWorkflow('servizio.js', a, kitchen((l) => (l.startsWith('commis:') ? { ...GREEN, cause: 'unknown' } : undefined)))
+  assert.match(r.byLabel('commis:test:g1:1')[0].prompt, /omit cause when passed/)
+  assert.match(r.byLabel('commis:suite:1')[0].prompt, /omit cause when passed/)
+  for (const g of r.result.groups) {
+    assert.equal(g.tests.passed, true)
+    assert.ok(!('cause' in g.tests), `cause nel risultato verde di ${g.id}`)
+  }
+  assert.equal(r.result.suite.passed, true)
+  assert.ok(!('cause' in r.result.suite), 'cause nella suite verde')
+  // A red result keeps its cause.
+  const red = await runWorkflow('servizio.js', a, kitchen((l) => (l === 'commis:suite:1' || l === 'commis:suite:2' ? { ...RED, cause: 'test' } : undefined)))
+  assert.equal(red.result.suite.cause, 'test')
+})
+
+test('correzione dopo la review: il prompt della stazione ha i soli finding del gruppo', async () => {
+  let n = 0
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (l === 'passe:g1' && n++ === 0) return { verdict: 'da-correggere', findings: [finding('A.java', 'npe in A'), finding('skill/other/Z.java', 'npe in Z', 'bloccante')] }
+    return undefined
+  }))
+  const fix = r.byLabel('partie:g1')[1]
+  assert.ok(fix, 'la stazione deve correggere il finding del gruppo')
+  assert.match(fix.prompt, /Review found/)
+  assert.match(fix.prompt, /npe in A/)
+  assert.ok(!fix.prompt.includes('npe in Z'), 'il finding fuori gruppo non va alla stazione')
+  const g1 = r.result.groups.find((g) => g.id === 'g1')
+  assert.deepEqual(g1.outOfGroup.map((f) => f.request), ['[passe:g1] skill/other/Z.java: npe in Z'])
+})
+
+test('tournant senza risultato dei test: Last test log non parla di report riusati', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (/^commis:test:g1:\d$/.test(l) ? null : undefined)))
+  assert.match(r.byLabel('tournant:g1')[0].prompt, /^Last test log: none \(no test result\)$/m)
+})
