@@ -357,3 +357,21 @@ test('--branch: worktree sul branch sbagliato, errore esplicito e nessuna build'
   assert.equal(ok.code, 0)
   assert.equal(ok.out.source, 'reports')
 })
+
+// Failed case whose message looks like an infra problem, exit code 1: the tests failed, not the environment.
+test('caso fallito con messaggio ENOENT o Connection refused ed exit 1: causa test, non infra', () => {
+  for (const msg of ['ENOENT: no such file', 'Connection refused']) {
+    const { dir } = repo()
+    const cls = 'com.x.ATest'
+    const f = path.join(dir, 'target', 'surefire-reports', `TEST-${cls}.xml`)
+    fs.writeFileSync(f, `<testsuite name="${cls}" tests="1" errors="0" skipped="0" failures="1"><testcase name="bad" classname="${cls}"><failure message="${msg}" type="E">x</failure></testcase></testsuite>`)
+    const t = new Date(Date.now() + 60 * 1000)
+    fs.utimesSync(f, t, t)
+    fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n') // dirty tree: the command runs
+    const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', `console.log(${JSON.stringify(msg)}); process.exit(1)`)
+    assert.equal(r.out.source, 'run')
+    assert.equal(r.out.exitCode, 1)
+    assert.equal(r.out.cause, 'test', msg)
+    assert.equal(r.out.report.cause, 'test')
+  }
+})

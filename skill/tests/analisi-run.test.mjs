@@ -113,6 +113,23 @@ test('--save: flowVersion mancante vale 1, repo mancante null', () => {
   assert.equal(rec.repo, null)
 })
 
+test('--save: run senza risultato (è andato in eccezione): flowVersion null', () => {
+  const runJson = fakeRun()
+  const o = JSON.parse(fs.readFileSync(runJson, 'utf8'))
+  delete o.result
+  fs.writeFileSync(runJson, JSON.stringify(o))
+  assert.equal(saveOf(runJson).flowVersion, null)
+})
+
+test('run non JSON valido: "run non leggibile", exit 2', () => {
+  const sess = fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-ar-'))
+  const bad = path.join(sess, 'wf_bad.json')
+  fs.writeFileSync(bad, '{ non json')
+  const e = spawnSync(process.execPath, [SCRIPT, bad], { encoding: 'utf8' })
+  assert.equal(e.status, 2)
+  assert.match(e.stderr, /run non leggibile: .*wf_bad\.json: /)
+})
+
 test('etichetta passe:<lente>:r<n>:retry: lente del menu, nessuna catena', () => {
   const runJson = fakeRun()
   const dir = path.join(path.dirname(path.dirname(runJson)), 'subagents', 'workflows', 'wf_test-1')

@@ -168,3 +168,25 @@ test('--prompt e --max-parallel rispettano i filtri', () => {
 test('--flow non valido: exit 2', () => {
   assert.equal(run('--flow', 'x').code, 2)
 })
+
+test('--flow: solo interi >= 1; senza valore è un errore d\'uso come --repo', () => {
+  const f = history([{ runId: 'r1', groups: three('a') }])
+  assert.equal(run('--storico', f, '--flow', '1.5').code, 2)
+  assert.equal(run('--storico', f, '--flow', '0').code, 2)
+  assert.equal(run('--storico', f, '--flow').code, 2)
+  assert.equal(run('--storico', f, '--repo').code, 2)
+  assert.equal(run('--storico', f, '--flow', '1').code, 0)
+})
+
+test('flowVersion null (run senza risultato): fuori da --flow e dal default di --repo', () => {
+  const f = history([
+    { runId: 'ok', repo: 'c:/x/repo', flowVersion: 2, groups: three('o') },
+    { runId: 'boom', repo: 'c:/x/repo', flowVersion: null, groups: three('b', 'saucier') },
+  ])
+  const def = JSON.parse(run('--storico', f, '--repo', 'c:/x/repo').stdout)
+  assert.equal(def.flow, 2)
+  assert.deepEqual(Object.keys(def.stations), ['partie'])
+  assert.equal(JSON.parse(run('--storico', f, '--flow', '1').stdout).runs, 0)
+  const only = history([{ runId: 'boom', repo: 'c:/x/repo', flowVersion: null, groups: three('b') }])
+  assert.equal(JSON.parse(run('--storico', only, '--repo', 'c:/x/repo').stdout).runs, 0)
+})

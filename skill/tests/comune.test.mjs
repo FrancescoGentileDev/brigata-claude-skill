@@ -85,3 +85,9 @@ test('loadCheckPlan: restituisce la funzione del blocco', () => {
   const checkPlan = loadCheckPlan(f)
   assert.deepEqual(checkPlan({ x: 'e' }), { errors: ['e'], warnings: [] })
 })
+
+test('loadRun: file non JSON valido -> "run non leggibile: <file>: <msg>"', () => {
+  const { root, file } = fakeRoot('wf_bad', {})
+  fs.writeFileSync(file, '{ rotto')
+  assert.throws(() => loadRun('wf_bad', root), (e) => e.message.startsWith(`run non leggibile: ${file}: `) && e.message.length > `run non leggibile: ${file}: `.length)
+})

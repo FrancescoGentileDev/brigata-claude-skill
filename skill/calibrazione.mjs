@@ -27,7 +27,7 @@ const target = opt('--target') !== undefined ? Number(opt('--target')) : null
 const budget = Number(opt('--budget') || 12)
 const repoArg = opt('--repo')
 const flowArg = opt('--flow')
-if ((argv.includes('--repo') && !repoArg) || (flowArg !== undefined && !(Number(flowArg) >= 1))) { console.error('--repo: percorso; --flow: intero >= 1'); process.exit(2) }
+if ((argv.includes('--repo') && !repoArg) || (argv.includes('--flow') && !flowArg) || (flowArg !== undefined && !(Number.isInteger(Number(flowArg)) && Number(flowArg) >= 1))) { console.error('--repo: percorso; --flow: intero >= 1'); process.exit(2) }
 if ((target !== null && !(target > 0)) || !(budget > 0)) { console.error('--budget e --target: minuti > 0'); process.exit(2) }
 
 const MIN_SAMPLES = 3 // fewer groups than this for a station: use the pool of all stations
@@ -40,10 +40,15 @@ const allRuns = fs.existsSync(file)
 // applies with --flow, or by default with --repo (the highest flowVersion of that repo). Never other repos' data.
 const notes = []
 const repoKey = repoArg ? normRepo(repoArg) : null
-const flowOf = (r) => r.flowVersion ?? 1
+// Missing field (old record) = 1; null (run without result) = no version: matches no flow.
+const flowOf = (r) => (r.flowVersion === undefined ? 1 : r.flowVersion)
 let runs = repoKey ? allRuns.filter((r) => r.repo && normRepo(r.repo) === repoKey) : allRuns
 let flow = flowArg !== undefined ? Number(flowArg) : null
-if (repoKey && flow === null && runs.length) flow = Math.max(...runs.map(flowOf))
+const versions = runs.map(flowOf).filter((v) => v !== null)
+if (repoKey && flow === null) {
+  runs = runs.filter((r) => flowOf(r) !== null) // no version = out of the repo default
+  if (versions.length) flow = Math.max(...versions)
+}
 if (flow !== null) runs = runs.filter((r) => flowOf(r) === flow)
 if (repoKey && !runs.length) notes.push(`nessun run nello storico per il repo ${repoKey}${flow !== null ? ` con flowVersion ${flow}` : ''}`)
 if (!repoKey) notes.push('repo mescolati: usa --repo')
