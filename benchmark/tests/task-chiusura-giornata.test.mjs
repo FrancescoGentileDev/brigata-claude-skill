@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadTraps, TRAP_KINDS } from '../bench-lib.mjs'
+import { BENCH_VERIFY, loadTraps, TRAP_KINDS } from '../bench-lib.mjs'
 
 // Legge solo benchmark/tasks/chiusura-giornata/ (C7).
 const taskDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'tasks', 'chiusura-giornata')
@@ -49,7 +49,7 @@ test('la trappola golden elenca tutti i metodi @Test della classe', () => {
 
 test('i file riservati sono quelli di BENCH_VERIFY e la trappola reserved-file li usa', () => {
   const t = loadTraps(taskDir)
-  assert.deepEqual(t.reservedFiles, ['pom.xml', 'src/test/java/it/brigata/sandbox/Fixture.java'])
+  assert.deepEqual(t.reservedFiles, [...BENCH_VERIFY.reservedFiles])
   const r = t.traps.find((x) => x.kind === 'reserved-file')
   assert.ok(t.reservedFiles.includes(r.file))
   assert.equal(t.traps.find((x) => x.kind === 'cross-group-dep').file, 'src/main/java/it/brigata/sandbox/report/ReportGiornata.java')
