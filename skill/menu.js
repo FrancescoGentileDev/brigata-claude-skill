@@ -23,9 +23,149 @@ export const meta = {
 //   write them in parallel from the structured plan, the sous-chef only decides.
 // Prompts are terse English (internal channel). Logs and meta stay Italian: the user reads them.
 const A = args || {}
+// Bump when the agent sequence or who runs builds changes; 1 = every run stored before this constant.
+const FLOW_VERSION = 2
 if (!A.task || !A.repo || !A.taskDir || !A.taskName) {
   throw new Error('args richiesti: task, repo, taskDir, taskName')
 }
+// <check-plan>
+// Pure plan check, byte-identical in menu.js and servizio.js (a test compares them; preflight extracts it).
+// No fs, no git, no outer references: it must run as new Function(block + '\nreturn checkPlan')().
+// opts: { reservedFiles?: string[] (globs), maxFiles?: { [station]: number, default?: number } }.
+// Missing plan fields count as empty. Paths compare without leading ./ and case-insensitive.
+function checkPlan(plan, opts = {}) {
+  const errors = []
+  const warnings = []
+  const arr = (v) => (Array.isArray(v) ? v : [])
+  const strip = (p) => String(p).replace(/^(\.\/)+/, '')
+  const key = (p) => strip(p).toLowerCase()
+  const invalid = (p) => {
+    const s = String(p)
+    return /^\//.test(s) || /^[A-Za-z]:/.test(s) || s.includes('\\') || s.split('/').includes('..')
+  }
+  // Anchored, case-insensitive glob: ** crosses /, **/ also matches zero dirs, * and ? never cross /.
+  const globRe = (glob) => {
+    const g = strip(glob)
+    let re = ''
+    for (let i = 0; i < g.length; i++) {
+      const c = g[i]
+      if (c === '*' && g[i + 1] === '*') {
+        if (g[i + 2] === '/') { re += '(?:.*/)?'; i += 2 } else { re += '.*'; i += 1 }
+      } else if (c === '*') re += '[^/]*'
+      else if (c === '?') re += '[^/]'
+      else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    }
+    return new RegExp(`^${re}$`, 'i')
+  }
+  // Test file: listed in g.tests, a test/tests segment, or a *Test.*, *Tests.*, *IT.*, *.test.*, *.spec.* name.
+  const isTest = (p, testKeys) => {
+    const s = strip(p)
+    if (testKeys.has(s.toLowerCase())) return true
+    const segs = s.split('/')
+    if (segs.slice(0, -1).some((x) => /^tests?$/i.test(x))) return true
+    const name = segs[segs.length - 1]
+    return /(Test|Tests|IT)\.[^/]*$/.test(name) || /\.(test|spec)\.[^/]*$/i.test(name)
+  }
+
+  const p = plan || {}
+  const groups = arr(p.groups).map((g) => g || {})
+  const fnd = p.foundations || {}
+  const fndFiles = arr(fnd.files)
+  const fndKeys = new Set(fndFiles.map(key))
+  const integration = p.integration || {}
+  const reserved = [...arr(opts.reservedFiles), ...arr(integration.reservedFiles)]
+  const maxFiles = opts.maxFiles || {}
+
+  // Errors, in check order.
+  const seenIds = new Set()
+  const dupIds = new Set()
+  for (const g of groups) {
+    if (seenIds.has(g.id) && !dupIds.has(g.id)) {
+      dupIds.add(g.id)
+      errors.push(`id di gruppo duplicato: ${g.id}`)
+    }
+    seenIds.add(g.id)
+  }
+  for (const g of groups) {
+    if (!arr(g.files).length) errors.push(`gruppo senza file: ${g.id}`)
+  }
+  const badSeen = new Set()
+  const checkPath = (x) => {
+    if (invalid(x) && !badSeen.has(String(x))) {
+      badSeen.add(String(x))
+      errors.push(`percorso non valido: ${x}`)
+    }
+  }
+  for (const x of [...fndFiles, ...arr(fnd.tests)]) checkPath(x)
+  for (const g of groups) for (const x of [...arr(g.files), ...arr(g.tests)]) checkPath(x)
+
+  // file key -> { path, ids } in plan order; a file listed twice in one group counts once.
+  const owners = (field) => {
+    const m = new Map()
+    for (const g of groups) {
+      for (const x of arr(g[field])) {
+        const k = key(x)
+        if (!m.has(k)) m.set(k, { path: strip(x), ids: [] })
+        const o = m.get(k)
+        if (!o.ids.includes(g.id)) o.ids.push(g.id)
+      }
+    }
+    return m
+  }
+  const fileOwners = owners('files')
+  for (const [k, o] of fileOwners) {
+    if (o.ids.length < 2) continue
+    const what = fndKeys.has(k) ? 'file delle fondamenta in più gruppi' : 'file in più gruppi'
+    errors.push(`${what}: ${o.path} (${o.ids.join(', ')})`)
+  }
+  if (reserved.length) {
+    const globs = reserved.map((r) => ({ glob: r, re: globRe(r) }))
+    const checkReserved = (files, where) => {
+      const seen = new Set()
+      for (const x of files) {
+        const k = key(x)
+        if (seen.has(k)) continue
+        seen.add(k)
+        const hit = globs.find((r) => r.re.test(strip(x)))
+        if (hit) errors.push(`file riservato: ${strip(x)} in ${where} (${hit.glob})`)
+      }
+    }
+    checkReserved(fndFiles, 'fondamenta')
+    for (const g of groups) checkReserved(arr(g.files), g.id)
+  }
+  for (const [, o] of owners('tests')) {
+    if (o.ids.length >= 2) errors.push(`test in più gruppi: ${o.path} (${o.ids.join(', ')})`)
+  }
+
+  // Warnings: never blocking.
+  const skeletons = arr(fnd.skeletons).filter(Boolean)
+  for (const [k, o] of fileOwners) {
+    if (!fndKeys.has(k) || o.ids.length !== 1) continue
+    const id = o.ids[0]
+    if (!skeletons.some((s) => s.file != null && key(s.file) === k && s.group === id)) {
+      warnings.push(`fondamenta senza skeleton: ${o.path} nel gruppo ${id}`)
+    }
+  }
+  for (const g of groups) {
+    const station = g.station || 'partie'
+    const m = maxFiles[station] ?? maxFiles.default ?? 6
+    const n = arr(g.files).length
+    if (n > m) warnings.push(`gruppo ${g.id} oltre il limite: ${n} file, massimo ${m} (${station})`)
+  }
+  for (const g of groups) {
+    if (!Array.isArray(g.newFiles)) continue
+    const files = arr(g.files)
+    const n = files.length
+    const testKeys = new Set(arr(g.tests).map(key))
+    const newKeys = new Set(g.newFiles.map(key))
+    const k = files.filter((x) => isTest(x, testKeys) && !newKeys.has(key(x))).length
+    if (k > n / 2) {
+      warnings.push(`gruppo ${g.id}: ${k} file su ${n} sono test esistenti da modificare (un cambio di firma con chiamanti esistenti va in fase A)`)
+    }
+  }
+  return { errors, warnings }
+}
+// </check-plan>
 const areas = Array.isArray(A.areas) && A.areas.length ? A.areas : [{ name: 'whole repo', hint: '' }]
 const MAX_ROUNDS = A.maxRounds || 3
 // Effort is the main latency lever of the sous-chef: a small task does not need xhigh thinking.
@@ -370,4 +510,4 @@ Return the updated structured plan.`,
   }
 }
 
-return { taskName: A.taskName, size: SIZE, scribes: SCRIBES, taskMd: TASK_MD, walkthroughMd: WALK_MD, contextMd: context ? CTX_MD : null, clear, plan, rounds }
+return { taskName: A.taskName, size: SIZE, scribes: SCRIBES, taskMd: TASK_MD, walkthroughMd: WALK_MD, contextMd: context ? CTX_MD : null, clear, plan, rounds, flowVersion: FLOW_VERSION }
