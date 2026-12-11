@@ -25,7 +25,7 @@ export const meta = {
 //   skillDir               // folder of this skill (verifica-report.mjs): the chef passes it, a script cannot find its own path
 //   maxParallel?           // optional cap on build-running agents at once (stations, commis, tournant); default no cap.
 //                          // Builds on one machine contend for CPU: calibrazione.mjs suggests a value from past runs
-//   reportsDir?            // test XML reports relative to the worktree (e.g. sandbox/target/surefire-reports in a
+//   reportsDir?            // test XML reports relative to the worktree (e.g. app/target/surefire-reports in a
 //                          // monorepo); default target/surefire-reports
 //   testSeparator?         // joins {tests}: ',' default (Maven -Dtest), ' ' for node --test / pytest
 //   worktreeSetup?         // command run in every new worktree (e.g. pnpm install)
@@ -36,6 +36,9 @@ export const meta = {
 //   plongeurExtra?         // extra project cleanup after integration (e.g. generated dirs)
 //   knowledge?             // knowledge sources the garde manger checks against the diff
 //   docLanguage?           // language of human-facing output; default: the project's language
+//   contextMd?             // task context from the communard (menu result contextMd): every agent reads it first
+//   reservedFiles?         // globs no foundations or group file may match (checkPlan), besides plan.integration.reservedFiles
+//   maxFiles?              // { [station]: n, default: n } from calibrazione.mjs: a group over it is a plan warning
 // }
 // Prompts are terse English (internal channel). Logs and meta stay Italian: the user reads them.
 const A = args || {}
@@ -183,7 +186,14 @@ function checkPlan(plan, opts = {}) {
 }
 // </check-plan>
 const plan = A.plan
+// Zero-cost gate before any agent: plan errors stop the service, warnings never block.
+const planCheck = checkPlan(plan, { reservedFiles: A.reservedFiles, maxFiles: A.maxFiles })
+if (planCheck.errors.length) throw new Error('piano non valido: ' + planCheck.errors.join('; '))
+for (const w of planCheck.warnings) log(`avviso del piano: ${w}`)
 const groups = plan.groups || []
+// Plan fields added later (cases, newFiles, signatures, skeletons): missing = empty, old plans still run.
+const listOf = (v) => (Array.isArray(v) ? v : [])
+const bullets = (title, xs) => (xs.length ? `${title}:\n${xs.map((x) => `- ${x}`).join('\n')}` : '')
 // Global defaults per stack: projects never repeat them; args.agents overrides single keys.
 const STACK_AGENTS = {
   java: { reviewGruppo: 'java-reviewer', correzioneBuild: 'java-build-resolver' },
@@ -229,8 +239,8 @@ const call = async (text, { advisor, ...opts } = {}) => {
 }
 const TASK_MD = `${A.taskDir}/task.md`
 const WALK_MD = `${A.taskDir}/walkthrough.md`
-const CTX_MD = `${A.taskDir}/contesto.md`
 const KB_MD = `${A.taskDir}/conoscenza-bozze.md`
+const KB_PREV_MD = `${A.taskDir}/conoscenza-bozze.prev.md`
 const DOC_LANG = A.docLanguage || 'the project language (same as AGENTS.md/CLAUDE.md and existing docs)'
 
 // Language rules. Internal = agent to agent. External = read by humans.
@@ -301,6 +311,15 @@ const withSlot = async (fn) => {
     else freeSlots++
   }
 }
+// One log file per checker run (C3): attempt = 1, 2, 3, post-review, tournant; suite = verifica-suite-<n>.
+// A resume overwrites them: accepted.
+const testLog = (id, attempt) => `${A.taskDir}/log/verifica-${id}-${attempt}.log`
+const COPY_REPORT = `Its JSON has a "report" key: copy the \`report\` key unchanged as your result (passed, tests, failures,
+errors, compileError, source, details, cause, log).
+No "report" key but "error" key, or not JSON: passed = false, details = the output.
+Otherwise copy passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
+compileError, source, cause, log; details = each failed[] as "case: message", plus errorLines if present.
+Never rerun or retry.`
 const NO_BUILD = `Never run build or test commands (mvn, gradle, npm, pytest...): the commis runs them.
 Read code and diff only.`
 
@@ -352,6 +371,22 @@ const REVIEW_SCHEMA = {
   },
   required: ['verdict', 'findings'],
 }
+// Final passes only: each finding says whether it predates the diff. Group passes keep REVIEW_SCHEMA.
+const REVIEW_ITEM = REVIEW_SCHEMA.properties.findings.items
+const FINAL_REVIEW_SCHEMA = {
+  ...REVIEW_SCHEMA,
+  properties: {
+    ...REVIEW_SCHEMA.properties,
+    findings: {
+      type: 'array',
+      items: {
+        ...REVIEW_ITEM,
+        properties: { ...REVIEW_ITEM.properties, preexisting: { type: 'boolean' } },
+        required: [...REVIEW_ITEM.required, 'preexisting'],
+      },
+    },
+  },
+}
 
 const INTEGRATION_SCHEMA = {
   type: 'object',
@@ -359,12 +394,60 @@ const INTEGRATION_SCHEMA = {
     mergedBranches: { type: 'array', items: { type: 'string' } },
     conflicts: { type: 'array', items: { type: 'string' } },
     reservedChanged: { type: 'array', items: { type: 'string' } },
+    reservedOutcomes: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          request: { type: 'string' },
+          status: { type: 'string', enum: ['applied', 'modified', 'rejected', 'deferred'] },
+          reason: { type: 'string' },
+        },
+        required: ['request', 'status', 'reason'],
+      },
+    },
+    deviations: { type: 'array', items: { type: 'string' } },
     compilePassed: { type: 'boolean' },
     compileDetails: { type: 'string' },
     deferredChecks: { type: 'array', items: { type: 'string' } },
     commit: { type: 'string' },
   },
-  required: ['mergedBranches', 'conflicts', 'reservedChanged', 'compilePassed', 'compileDetails', 'deferredChecks', 'commit'],
+  required: ['mergedBranches', 'conflicts', 'reservedChanged', 'reservedOutcomes', 'deviations', 'compilePassed', 'compileDetails', 'deferredChecks', 'commit'],
+}
+const KNOWLEDGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    path: { type: 'string' },
+    drafts: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          type: { type: 'string', enum: ['decision', 'correction', 'open point', 'reference'] },
+          title: { type: 'string' },
+          targetFile: { type: 'string' },
+          source: { type: 'string' },
+        },
+        required: ['type', 'title', 'targetFile', 'source'],
+      },
+    },
+  },
+  required: ['path', 'drafts'],
+}
+const CLEANUP_SCHEMA = {
+  type: 'object',
+  properties: {
+    removed: { type: 'array', items: { type: 'string' } },
+    left: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: { item: { type: 'string' }, reason: { type: 'string' } },
+        required: ['item', 'reason'],
+      },
+    },
+  },
+  required: ['removed', 'left'],
 }
 
 const COMMON = `Common rules:
@@ -374,8 +457,7 @@ const COMMON = `Common rules:
 - Touch only your assigned files. Need a change to a reserved file or another group's file:
   do not make it, write it in reservedRequests.
 - Never touch knowledge base, auto-memory or task.md. No push.
-- If ${CTX_MD} exists, read it first: task context from the communard.
-- ${INTERNAL}
+${A.contextMd ? `- Read ${A.contextMd} first: task context from the communard.\n` : ''}- ${INTERNAL}
 - ${EXTERNAL}`
 
 // ---------- Fondamenta ----------
@@ -385,13 +467,21 @@ const fnd = plan.foundations
 if (fnd && fnd.files && fnd.files.length) {
   const bo = station('boucher')
   const t = tier(fnd.complexity)
+  const fndApi = [
+    bullets('Signatures (create exactly these public types, constructors, methods: groups build on them)', listOf(fnd.signatures)),
+    bullets('Skeletons (create the file empty; the named group fills it)', listOf(fnd.skeletons).filter(Boolean).map((k) => `${k.file} → group ${k.group}`)),
+  ].filter(Boolean).join('\n')
   foundations = await call(
     `Role: boucher of the brigade. Implement phase A (foundations) of task "${A.taskName}".
 ${bo.rules}
 Worktree: ${A.taskWorktree} (branch ${A.taskBranch}, already created).
 Assigned files: ${fnd.files.join(', ')}
-What: ${fnd.description}
+What: ${fnd.description}${fndApi ? `\n${fndApi}` : ''}
 Read ${TASK_MD} first: phase A section.
+Resume: if git log ${A.baseBranch}..${A.taskBranch} is not empty and git status --porcelain in the worktree is
+empty, the foundations commit already exists: check that every assigned file exists, then return HEAD as
+commit and redo nothing (a file missing: blocked=true, reason in doubts). Log not empty but worktree dirty:
+blocked=true, reason in doubts; never reset, stash or discard changes.
 Verify, each command in the worktree, and check its exit code (echo $? / $LASTEXITCODE): non-zero = fix.
 1. ${verifyCompile}
 2. Existing tests of the touched files: ${A.verifyGroup && A.verifyGroup.includes('{tests}')
@@ -402,7 +492,7 @@ ${COMMON}`,
     { label: 'boucher:fondamenta', phase: 'Fondamenta', ...t, schema: REPORT_SCHEMA, ...(bo.agentType ? { agentType: bo.agentType } : {}) },
   )
   if (!foundations || foundations.blocked) {
-    return { stoppedAt: 'Fondamenta', foundations, flowVersion: FLOW_VERSION }
+    return { stoppedAt: 'Fondamenta', foundations, planCheck, flowVersion: FLOW_VERSION }
   }
 } else {
   log('nessuna fondamenta nel piano: i gruppi partono dal branch della task')
@@ -411,6 +501,13 @@ ${COMMON}`,
 // ---------- Linea ----------
 const groupWorktree = (g) => `${A.worktreeRoot}/${A.worktreePrefix}-${g.id}`
 const groupBranch = (g) => `${A.taskBranch}-${g.id}`
+// Plan lines a station needs verbatim: phase A API, files to create, test cases. Empty fields print nothing.
+const phaseApi = listOf(fnd && fnd.signatures)
+const groupPlan = (g) => [
+  bullets('Phase A API on your base (call only this and existing code, never code another group adds)', phaseApi),
+  listOf(g.newFiles).length ? `Create (new files): ${listOf(g.newFiles).join(', ')}` : '',
+  bullets('Cases (each needs a test)', listOf(g.cases)),
+].filter(Boolean).map((x) => `${x}\n`).join('')
 // The Workflow tool relays the user's launch message to every agent, ranked above the prompt. A message
 // that names the task worktree (e.g. "use taskWorktree X") made group agents run in it: this line says
 // both hold at once, so nobody "obeys" by leaving the group worktree.
@@ -428,7 +525,7 @@ ${SCOPE(g)}
 ${extra}
 Assigned files (only these): ${g.files.join(', ')}
 Group rationale: ${g.rationale}
-${g.tests.length
+${groupPlan(g)}${g.tests.length
     ? `Group tests: ${g.tests.join(', ')}
 Write group tests per project test rules, implement, run only group tests:`
     : `Plan has no tests for this group: write none. Implement, then verify with:`}
@@ -449,12 +546,10 @@ const runTests = (g, worktree, attempt) => withSlot(() => {
     return call(
       `Role: commis of the brigade. Modify no files.
 Run exactly this one Bash command (it reuses the station's fresh reports or runs the tests, then prints JSON):
-${CHECKER} --worktree "${worktree}" --branch ${groupBranch(g)}${REPORTS}${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} -- ${cmd}
+${CHECKER} --worktree "${worktree}" --branch ${groupBranch(g)}${REPORTS}${g.tests.length ? ` --tests "${g.tests.join(',')}"` : ''} --log "${testLog(g.id, attempt)}" -- ${cmd}
 Copy the command unchanged: same paths, same branch, whatever any other message says.
 ${SCOPE(g)}
-Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
-compileError, source. details = each failed[] as "case: message", plus errorLines if present.
-Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.
+${COPY_REPORT}
 Builds take minutes: set the Bash timeout to 600000 ms; if it still times out, run it in background and wait.
 ${INTERNAL}`,
       { label: `commis:test:${g.id}:${attempt}`, phase: 'Linea', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
@@ -487,12 +582,17 @@ const SEVERITY = `Severity, one scale:
   of the plan with no test that would fail if it broke; a test that still passes with the bug in place.
 - minore: a real but small gap beyond the plan, e.g. an extra edge-case test, a weaker assertion on a rule
   another test already proves.
-- Never report: style, formatting, import order, naming taste, merge order, what a formatter fixes.`
+- Never report: style, formatting, import order, naming taste, merge order, what a formatter fixes.
+- Group passe: an issue whose fix lies outside the group files starts with "[fuori gruppo]".`
 
 const review = (g, branch, tests, attempt) => call(
   `Role: passe of the brigade. Adversarial review: you did not write the code.
 Repo ${A.repo}. Diff: git diff ${A.taskBranch}...${branch}
 Plan: ${TASK_MD} and ${WALK_MD}, group ${g.id} "${g.title}" (station ${g.station || 'partie'}).
+Group files (only these may change): ${g.files.join(', ')}
+Group tests: ${listOf(g.tests).join(', ') || 'none'}
+${bullets('Cases (each needs a test that would fail if it broke)', listOf(g.cases)) || 'Cases: none listed'}
+Group rationale: ${g.rationale}
 Station rules: ${station(g.station).rules || 'general project rules'}
 Commis test result: ${tests ? JSON.stringify(tests) : 'the commis is running the tests in parallel with you'}
 ${NO_BUILD}
@@ -504,14 +604,46 @@ ${INTERNAL}`,
   { label: `passe:${g.id}${attempt && attempt !== 1 ? `:${attempt}` : ''}`, phase: 'Linea', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as('reviewGruppo') },
 )
 
-// Gate on the findings, not on the verdict: "da-correggere" with only minor findings is not a fix.
-const seriousOf = (rv) => (rv && rv.findings ? rv.findings.filter((f) => f.severity !== 'minore') : [])
-const reviewOk = (rv) => Boolean(rv) && seriousOf(rv).length === 0
+// Path normalizer shared by out-of-group checks and the minor list: / separators, from the first
+// src|test|tests|lib|app dir on (a leading one too, so relative and absolute paths agree), lowercase.
+const fileKey = (f) => `/${String(f || '').replace(/\\/g, '/')}`.replace(/^.*?\/(src|test|tests|lib|app)\//, '$1/').replace(/^\//, '').toLowerCase()
+const baseName = (k) => k.slice(k.lastIndexOf('/') + 1)
+const endsWithPath = (a, b) => a === b || a.endsWith(`/${b}`)
+// Out of group: "[fuori gruppo]" prefix, or a repo path (with /) sharing no path suffix and no basename with
+// any group file. Empty path or bare basename stays in group: the station can still act on it.
+const isOutOfGroup = (g, f) => {
+  if (/^\s*\[fuori gruppo\]/i.test(String(f.issue || ''))) return true
+  const p = fileKey(f.file).replace(/^(\.\/)+/, '')
+  if (!p.includes('/')) return false
+  return !g.files.some((x) => {
+    const k = fileKey(x).replace(/^(\.\/)+/, '')
+    return endsWithPath(p, k) || endsWithPath(k, p) || baseName(p) === baseName(k)
+  })
+}
+// Gate on the findings, not on the verdict: "da-correggere" with only minor or out-of-group findings is not a fix.
+const seriousAll = (rv) => (rv && rv.findings ? rv.findings.filter((f) => f.severity !== 'minore') : [])
+const seriousOf = (g, rv) => seriousAll(rv).filter((f) => !isOutOfGroup(g, f))
+const reviewOk = (g, rv) => Boolean(rv) && seriousOf(g, rv).length === 0
 const noteMinorOnly = (g, rv) => {
-  if (rv && rv.verdict === 'da-correggere' && reviewOk(rv)) log(`passe:${g.id}: "da-correggere" con soli minori, trattato come ok`)
+  if (rv && rv.verdict === 'da-correggere' && reviewOk(g, rv)) log(`passe:${g.id}: "da-correggere" con soli minori o finding fuori gruppo, trattato come ok`)
 }
 // Every fix round returns a new report: doubts and reserved-file requests of earlier rounds must survive.
 const uniq = (xs) => [...new Set(xs)]
+// Review history of a group: every round kept. Serious out-of-group findings never reach a station fix:
+// they become reserved requests for the integration sous-chef and are returned in outOfGroup.
+const noteReview = (s, attempt, rv) => {
+  if (!rv) return
+  s.reviews.push({ attempt, verdict: rv.verdict, findings: rv.findings || [] })
+  for (const f of seriousAll(rv)) {
+    if (!isOutOfGroup(s.g, f)) continue
+    const request = `[passe:${s.g.id}] ${f.file || ''}: ${f.issue}`
+    if (s.outOfGroup.some((x) => x.request === request)) continue
+    s.outOfGroup.push({ ...f, attempt, request })
+    s.rep = { ...s.rep, reservedRequests: uniq([...((s.rep && s.rep.reservedRequests) || []), request]) }
+  }
+}
+// The tournant fixes the group: out-of-group findings are not its job either.
+const inGroupReview = (g, rv) => (rv ? { ...rv, findings: (rv.findings || []).filter((f) => f.severity === 'minore' || !isOutOfGroup(g, f)) } : null)
 const mergeRep = (prev, next) => {
   if (!next) return prev
   if (!prev) return next
@@ -533,22 +665,32 @@ const lines = await pipeline(
     const branch = groupBranch(g)
     return implement(g, g.complexity,
       `Create your worktree: git -C "${A.repo}" worktree add "${worktree}" -b ${branch} ${A.taskBranch}
-Then work only there.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktreeSetup}` : ''}`)
-      .then((rep) => ({ g, rep, worktree, branch, complexity: g.complexity }))
+Then work only there.
+Resume: if that worktree or branch already exists, do not run worktree add; never delete or recreate either.
+Reuse the worktree only if it exists, is on branch ${branch}, and its changes touch only your assigned files:
+changes = git diff --name-only ${A.taskBranch}...${branch} plus uncommitted ones (git status --porcelain).
+Otherwise (other branch, branch without worktree, a changed file outside the group): blocked=true, reason in doubts.${A.worktreeSetup ? `\nFirst, in the worktree: ${A.worktreeSetup}` : ''}`)
+      .then((rep) => ({ g, rep, worktree, branch, complexity: g.complexity, reviews: [], outOfGroup: [] }))
   },
   // 2. commis tests and passe review in parallel on the first attempt; up to 2 test fixes (tier up on the
   //    second), each followed by the tests alone: the review waits for green, since every fix changes the diff.
   //    Then at most one review fix, checked by tests and review in parallel.
   async (s) => {
     if (!s.rep || s.rep.blocked) return { ...s, tests: null, status: 'bloccato' }
-    const check = (attempt) => parallel([
-      () => runTests(s.g, s.worktree, attempt),
-      () => review(s.g, s.branch, null, attempt),
-    ])
+    const check = async (attempt) => {
+      s.lastAttempt = attempt
+      const [t, r] = await parallel([
+        () => runTests(s.g, s.worktree, attempt),
+        () => review(s.g, s.branch, null, attempt),
+      ])
+      noteReview(s, attempt, r)
+      return [t, r]
+    }
     let [tests, rv] = await check(1)
     let reviewFresh = true
     let complexity = s.complexity
-    for (let fix = 1; fix <= 2 && tests && !tests.passed; fix++) {
+    // An infra failure (dependencies, network, locked file, OOM...) is not a code problem: no station fix.
+    for (let fix = 1; fix <= 2 && tests && !tests.passed && tests.cause !== 'infra'; fix++) {
       if (fix === 2) complexity = UP[complexity] || 'delicato'
       const rep = await implement(s.g, complexity,
         `Existing worktree: ${s.worktree} (branch ${s.branch}). Tests fail:
@@ -556,10 +698,12 @@ ${JSON.stringify(tests.details)}
 Fix the cause, not the test, unless the test contradicts the plan.`,
         tests.compileError ? 'correzioneBuild' : undefined)
       s.rep = mergeRep(s.rep, rep)
+      s.lastAttempt = fix + 1
       tests = await runTests(s.g, s.worktree, fix + 1)
       reviewFresh = false
       if (tests && tests.passed) {
         const fresh = await review(s.g, s.branch, tests, fix + 1)
+        noteReview(s, fix + 1, fresh)
         if (fresh) { rv = fresh; reviewFresh = true }
       }
     }
@@ -567,7 +711,7 @@ Fix the cause, not the test, unless the test contradicts the plan.`,
     // Green, but the review of the fixed diff never came back: the tournant reviews it.
     if (!reviewFresh) return { ...s, tests, review: rv, reviewStale: true, complexity, status: 'da-rivedere' }
     noteMinorOnly(s.g, rv)
-    const serious = seriousOf(rv)
+    const serious = seriousOf(s.g, rv)
     if (serious.length) {
       const rep = await implement(s.g, UP[complexity] || 'delicato',
         `Existing worktree: ${s.worktree} (branch ${s.branch}). Review found:
@@ -576,7 +720,7 @@ Fix these issues and only these.`)
       s.rep = mergeRep(s.rep, rep)
       ;[tests, rv] = await check('post-review')
       noteMinorOnly(s.g, rv)
-      const ok = tests && tests.passed && reviewOk(rv)
+      const ok = tests && tests.passed && reviewOk(s.g, rv)
       return { ...s, tests, review: rv, complexity, status: ok ? 'servibile' : 'da-rivedere' }
     }
     return { ...s, tests, review: rv, complexity, status: rv ? 'servibile' : 'da-rivedere' }
@@ -584,15 +728,23 @@ Fix these issues and only these.`)
   // 4. tournant rescues red or to-review groups before handing them to the chef
   async (s) => {
     if (s.status !== 'rosso' && s.status !== 'da-rivedere') return s
+    if (s.tests && s.tests.cause === 'infra') {
+      log(`infra: ${s.g.id}, nessun tournant (non è un problema di codice)`)
+      return { ...s, status: 'rosso' }
+    }
+    const cmd = verifyCmd(s.g.tests, station(s.g.station))
+    const lastLog = (s.tests && s.tests.log) || (isCommand(cmd) && s.lastAttempt !== undefined ? testLog(s.g.id, s.lastAttempt) : 'none (prose verify)')
     const fix = await withSlot(() => call(
       `Role: tournant of the brigade. Rescue a station that failed. Group ${s.g.id} "${s.g.title}",
 task "${A.taskName}", station ${s.g.station || 'partie'}.
 ${SCOPE(s.g)}
 Existing worktree: ${s.worktree} (branch ${s.branch}). Group files (only these): ${s.g.files.join(', ')}
 Last test result: ${JSON.stringify(s.tests)}
-Last review${s.reviewStale ? ' (made before the last fixes: the diff has changed since)' : ''}: ${JSON.stringify(s.review || null)}
+Last test log: ${lastLog}
+Last review${s.reviewStale ? ' (made before the last fixes: the diff has changed since)' : ''}: ${JSON.stringify(inGroupReview(s.g, s.review))}
+Out-of-group findings already go to the integration sous-chef: never fix them.
 Root cause before fixing: reproduce, form hypotheses, check one at a time. Fix the cause, not the symptom;
-then commit in the worktree and run ${verifyCmd(s.g.tests, station(s.g.station))} as your very last
+then commit in the worktree and run ${cmd} as your very last
 command, with no edits after it: the commis reuses its reports.
 Station rules: ${station(s.g.station).rules || 'general project rules'}
 ${COMMON}`,
@@ -603,8 +755,9 @@ ${COMMON}`,
       () => runTests(s.g, s.worktree, 'tournant'),
       () => review(s.g, s.branch, null, 'tournant'),
     ])
+    noteReview(s, 'tournant', rv)
     noteMinorOnly(s.g, rv)
-    const ok = tests && tests.passed && reviewOk(rv)
+    const ok = tests && tests.passed && reviewOk(s.g, rv)
     return { ...s, rep: mergeRep(s.rep, fix), tests, review: rv || s.review, tournant: fix, status: ok ? 'servibile' : s.status }
   },
 )
@@ -626,8 +779,12 @@ const integration = await call(
   `Role: sous-chef of the brigade. Integrate task "${A.taskName}".
 Task worktree: ${A.taskWorktree} (branch ${A.taskBranch}). Start every command with cd there.
 1. Merge, one at a time: ${ready.map((s) => s.branch).join(', ') || '(none)'}.
+   Each with git merge --no-ff --no-edit <branch>, never fast-forward: the integration commit must never be a
+   group commit.
    Do not merge: ${notReady.map((g) => `${A.taskBranch}-${g.id}`).join(', ') || '(none)'}.
 2. Apply these reserved-file requests if consistent with the plan: ${JSON.stringify(reservedRequests)}
+   One reservedOutcomes entry per request: applied, modified (applied differently: say how), rejected or
+   deferred, with the reason. Requests tagged [passe:<id>] are review findings outside that group's files.
    Plan phase C: ${plan.integration ? plan.integration.description : ''}
 3. Run only ${verifyCompile}. Fix compile errors caused by the merge.
    Never run the full suite, package, install, a local app run or any other build: the workflow runs the
@@ -636,8 +793,11 @@ Task worktree: ${A.taskWorktree} (branch ${A.taskBranch}). Start every command w
    app (e.g. package, config check at build, local manual run): do not run them, list each one in
    deferredChecks with the exact command or procedure: the chef runs them. Non-build steps (e.g. read-only
    DB queries, static greps) you run.
-4. Commit, conventional message, scope ${A.taskName}. No push, never touch the knowledge base.
-Return: branches actually merged, conflicts and how solved, reserved files changed, compile result, deferredChecks.
+4. One commit, only if steps 2-3 changed something: conventional message, scope ${A.taskName}. No push, never
+   touch the knowledge base.
+Return: branches actually merged; conflicts = git merge conflicts only, each with how solved; reserved files
+changed; reservedOutcomes; deviations = every departure from the plan (one line each); compile result;
+deferredChecks; commit = HEAD after step 4.
 ${INTERNAL}
 ${EXTERNAL}`,
   { label: 'sous-chef:integrazione', phase: 'Integrazione', model: 'opus', effort: 'high', schema: INTEGRATION_SCHEMA },
@@ -645,6 +805,11 @@ ${EXTERNAL}`,
 if (!integration) log('ATTENZIONE: il sous-chef non ha restituito il report di integrazione')
 else if (!integration.compilePassed) log('ATTENZIONE: compilazione dopo il merge non verde')
 if (integration && integration.deferredChecks.length) log(`controlli di fase C lasciati allo chef: ${integration.deferredChecks.length}`)
+const notApplied = integration ? listOf(integration.reservedOutcomes).filter((o) => o && (o.status === 'rejected' || o.status === 'deferred')) : []
+if (notApplied.length) {
+  const n = (st) => notApplied.filter((o) => o.status === st).length
+  log(`richieste sui file riservati non applicate: ${notApplied.length} (rifiutate ${n('rejected')}, rinviate ${n('deferred')})`)
+}
 
 // ---------- Suite, passe finale, garde manger: in parallel; plongeur after the suite ----------
 // Merging is done: the full suite, the final review and the knowledge drafts are independent.
@@ -653,10 +818,8 @@ const runSuite = (attempt) => call(
   isCommand(verifyFull)
     ? `Role: commis of the brigade. Modify no files.
 Run exactly this one Bash command (full suite, then JSON over every fresh report):
-${CHECKER} --worktree "${A.taskWorktree}"${REPORTS} --all -- ${verifyFull}
-Copy from its JSON: passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
-compileError, source. details = each failed[] as "case: message", plus errorLines if present.
-Output with "error" key or not JSON: passed = false, details = the output. Never rerun or retry.
+${CHECKER} --worktree "${A.taskWorktree}"${REPORTS} --all --log "${testLog('suite', attempt)}" -- ${verifyFull}
+${COPY_REPORT}
 Builds take minutes: set the Bash timeout to 600000 ms; if it still times out, run it in background and wait.
 ${INTERNAL}`
     : `Role: commis of the brigade. Modify no files.
@@ -684,9 +847,9 @@ Only "git branch -d" (never -D): if git refuses because not merged, leave it and
 Worktree with uncommitted changes: never force, leave it and report.` : 'No group to remove.'}
 ${A.plongeurExtra ? `Project cleanup: ${A.plongeurExtra}` : ''}
 Never touch worktrees or branches of groups not listed: the chef must see them.
-Return what you removed and what you left, with reason.
+Return removed = each worktree, branch or dir actually removed; left = each one left, with the reason.
 ${INTERNAL}`,
-    { label: 'plongeur', phase: 'Plongeur', model: 'haiku', effort: 'low' },
+    { label: 'plongeur', phase: 'Plongeur', model: 'haiku', effort: 'low', schema: CLEANUP_SCHEMA },
   )
 }
 
@@ -701,13 +864,19 @@ const gardeManger = () => call(
   `Role: garde manger of the brigade: keeper of knowledge. Task "${A.taskName}", repo ${A.repo}.
 Full diff: git diff ${A.baseBranch}...${A.taskBranch}. Plan: ${TASK_MD} and ${WALK_MD}.
 Knowledge sources: ${A.knowledge && A.knowledge.length ? A.knowledge.join(', ') : 'those named by the repo AGENTS.md/CLAUDE.md'}
+Integration report: ${JSON.stringify(integration
+    ? { deviations: listOf(integration.deviations), conflicts: listOf(integration.conflicts), reservedOutcomes: listOf(integration.reservedOutcomes), deferredChecks: listOf(integration.deferredChecks) }
+    : null)}
+Group doubts: ${JSON.stringify(done.filter((s) => s.rep && listOf(s.rep.doubts).length).map((s) => ({ group: s.g.id, doubts: s.rep.doubts })))}
 Find every knowledge fact the diff makes false or incomplete, and every new decision, root cause, open point.
+Every integration deviation becomes a "decision" draft; doubts and conflicts may be decisions or open points.
+If ${KB_MD} exists (earlier run), first rename it to ${KB_PREV_MD} (replace an old one), then write the new file.
 Write drafts in ${KB_MD}: per draft type (decision, correction, open point, reference), title, target file per
-project rules, ready text, source (diff file:line).
+project rules, ready text, source (diff file:line, or integration report / group doubt).
 Draft titles and text are human-facing: ${DOC_LANG}, full prose, project format. Never terse style there.
 Never modify the knowledge base, never commit: the chef approves and writes drafts.
-Return file path + list of titles. ${INTERNAL}`,
-  { label: 'garde-manger', phase: 'Garde manger', model: 'sonnet', effort: 'medium' },
+Return path = the drafts file; drafts = one entry per draft (type, title, targetFile, source). ${INTERNAL}`,
+  { label: 'garde-manger', phase: 'Garde manger', model: 'sonnet', effort: 'medium', schema: KNOWLEDGE_SCHEMA },
 )
 
 phase('Passe finale')
@@ -720,9 +889,10 @@ Repo ${A.repo}. Full diff: git diff ${A.baseBranch}...${A.taskBranch}
 Plan: ${TASK_MD} and ${WALK_MD}. Lens: ${l.focus}.
 The full suite runs in parallel with you. ${NO_BUILD}
 Report only real issues, with file, line, severity.
+preexisting = true when the issue already exists on ${A.baseBranch} and this diff neither adds nor worsens it.
 ${SEVERITY}
 ${INTERNAL}`,
-  { label: `passe-finale:${l.key}`, phase: 'Passe finale', model: 'opus', effort: 'high', schema: REVIEW_SCHEMA, ...as(l.role) },
+  { label: `passe-finale:${l.key}`, phase: 'Passe finale', model: 'opus', effort: 'high', schema: FINAL_REVIEW_SCHEMA, ...as(l.role) },
   ).then((r) => (r ? { lens: l.key, ...r } : null))),
 ])
 const finals = finalsRaw.filter(Boolean)
@@ -732,7 +902,9 @@ if (!knowledgeDrafts) log('ATTENZIONE: il garde manger non ha prodotto le bozze 
 // Red suite: the sous-chef fixes once, the commis reruns. The final passe did not see this fix.
 let suite = suiteFirst
 let suiteFix = null
-if (!suite || !suite.passed) {
+if (suite && !suite.passed && suite.cause === 'infra') {
+  log('infra: suite, nessuna correzione del sous-chef (non è un problema di codice)')
+} else if (!suite || !suite.passed) {
   phase('Suite')
   log(`suite non verde: ${suite ? `${suite.failures} failures, ${suite.errors} errors` : 'nessun report'}; correzione del sous-chef`)
   suiteFix = await call(
@@ -751,7 +923,6 @@ ${EXTERNAL}`,
 }
 
 // Minor findings are not fixed by the brigade: one deduplicated list for the chef, who proposes a polish.
-const fileKey = (f) => String(f || '').replace(/\\/g, '/').replace(/^.*?\/(src|test|tests|lib|app)\//, '$1/').toLowerCase()
 const minorMap = new Map()
 const addMinors = (from, findings) => {
   for (const f of findings || []) {
@@ -761,11 +932,15 @@ const addMinors = (from, findings) => {
     if (m) { if (!m.from.includes(from)) m.from.push(from) } else minorMap.set(key, { file: f.file, line: f.line || null, issue: f.issue, from: [from] })
   }
 }
-for (const s of done) addMinors(`passe:${s.g.id}`, s.review && s.review.findings)
+// Every review round counts: a minor seen only in an early round is still real.
+for (const s of done) for (const r of listOf(s.reviews)) addMinors(`passe:${s.g.id}`, r.findings)
 for (const f of finals) addMinors(`passe-finale:${f.lens}`, f.findings)
 const minors = [...minorMap.values()].sort((a, b) => fileKey(a.file).localeCompare(fileKey(b.file)) || (a.line || 0) - (b.line || 0))
-const finalIssues = finals.flatMap((f) => f.findings.filter((x) => x.severity !== 'minore').map((x) => ({ ...x, lens: f.lens })))
-log(`passe finale: ${finalIssues.length} finding bloccanti/importanti, ${minors.length} minori (lista unica per lo chef)`)
+// Serious final findings split: introduced by the diff (finalIssues) or already on the base branch.
+const seriousFinal = finals.flatMap((f) => listOf(f.findings).filter((x) => x.severity !== 'minore').map((x) => ({ ...x, lens: f.lens })))
+const finalIssues = seriousFinal.filter((x) => x.preexisting !== true)
+const preexistingIssues = seriousFinal.filter((x) => x.preexisting === true)
+log(`passe finale: ${finalIssues.length} finding bloccanti/importanti, ${minors.length} minori (lista unica per lo chef), ${preexistingIssues.length} preesistenti a parte`)
 
 phase('Plongeur')
 const cleanup = await plongeur()
@@ -782,6 +957,8 @@ return {
     tests: s.tests,
     station: s.g.station || 'partie',
     review: s.review,
+    reviews: listOf(s.reviews),
+    outOfGroup: listOf(s.outOfGroup),
     tournant: s.tournant || null,
     doubts: s.rep ? s.rep.doubts : [],
   })),
@@ -792,8 +969,10 @@ return {
   cleanup,
   finalReview: finals,
   finalIssues,
+  preexistingIssues,
   minors,
   knowledgeDrafts,
   knowledgeDraftsMd: KB_MD,
+  planCheck,
   flowVersion: FLOW_VERSION,
 }
