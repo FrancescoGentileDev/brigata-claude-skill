@@ -92,3 +92,79 @@ test('maxParallel: nessun tetto se nessuna fascia rallenta o i dati sono pochi',
   const few = history([{ runId: 'r1', groups: [], buildContention: [{ range: '1-2', builds: 5, avgMin: 3 }, { range: '4-8', builds: 2, avgMin: 9 }] }])
   assert.equal(JSON.parse(run('--storico', few).stdout).maxParallel.suggested, null)
 })
+
+const three = (prefix, station = 'partie') => [group(`${prefix}1`, station, 2), group(`${prefix}2`, station, 4), group(`${prefix}3`, station, 8)]
+
+test('--repo: esclude gli altri repo e i record senza repo; il percorso è normalizzato', () => {
+  const f = history([
+    { runId: 'a', repo: 'c:/x/repo', flowVersion: 2, groups: three('a') },
+    { runId: 'b', repo: 'c:/altro', flowVersion: 2, groups: three('b', 'saucier') },
+    { runId: 'c', groups: three('c', 'poissonnier') },
+  ])
+  const o = JSON.parse(run('--storico', f, '--repo', 'C:\\X\\Repo\\').stdout)
+  assert.equal(o.runs, 1)
+  assert.deepEqual(Object.keys(o.stations), ['partie'])
+  assert.ok(!/mescolati/.test(o.note || ''))
+})
+
+test('--flow di default = il massimo del repo; record senza campo vale 1', () => {
+  const f = history([
+    { runId: 'old', repo: 'c:/x/repo', groups: three('o', 'saucier') },
+    { runId: 'new', repo: 'c:/x/repo', flowVersion: 2, groups: three('n') },
+  ])
+  const def = JSON.parse(run('--storico', f, '--repo', 'c:/x/repo').stdout)
+  assert.equal(def.flow, 2)
+  assert.deepEqual(Object.keys(def.stations), ['partie'])
+  const one = JSON.parse(run('--storico', f, '--repo', 'c:/x/repo', '--flow', '1').stdout)
+  assert.deepEqual(Object.keys(one.stations), ['saucier'])
+})
+
+test('senza --repo: --flow filtra solo se passato, e la nota avvisa dei repo mescolati', () => {
+  const f = history([
+    { runId: 'old', repo: 'c:/a', groups: three('o', 'saucier') },
+    { runId: 'new', repo: 'c:/b', flowVersion: 2, groups: three('n') },
+  ])
+  const all = JSON.parse(run('--storico', f).stdout)
+  assert.equal(all.runs, 2)
+  assert.match(all.note, /repo mescolati: usa --repo/)
+  assert.deepEqual(Object.keys(JSON.parse(run('--storico', f, '--flow', '2').stdout).stations), ['partie'])
+})
+
+test('meno di 3 campioni: default 6 e nota, mai i dati di altri repo', () => {
+  const f = history([
+    { runId: 'a', repo: 'c:/x/repo', flowVersion: 2, groups: [group('a', 'partie', 2, { slope: 5 })] },
+    { runId: 'b', repo: 'c:/altro', flowVersion: 2, groups: three('b') },
+  ])
+  const o = JSON.parse(run('--storico', f, '--repo', 'c:/x/repo').stdout)
+  assert.equal(o.enough, false)
+  assert.equal(o.maxFiles.default, 6)
+  assert.equal(o.maxFiles.partie, 6)
+  assert.match(o.note, /dati insufficienti/)
+  assert.equal(o.maxParallel.suggested, null)
+  const none = JSON.parse(run('--storico', f, '--repo', 'c:/mai-visto').stdout)
+  assert.equal(none.maxFiles.default, 6)
+  assert.match(none.note, /dati insufficienti.*; nessun run/)
+})
+
+test('chiave maxFiles: per stazione e default, uguali a stations e pool', () => {
+  const f = history([{ runId: 'r1', repo: 'c:/x/repo', groups: [...three('a'), group('s', 'saucier', 3, { slope: 6 })] }])
+  const o = JSON.parse(run('--storico', f, '--repo', 'c:/x/repo').stdout)
+  assert.deepEqual(o.maxFiles, { partie: o.stations.partie.maxFiles, saucier: o.stations.saucier.maxFiles, default: o.pool.maxFiles })
+  assert.equal(o.maxFiles.partie, 6)
+})
+
+test('--prompt e --max-parallel rispettano i filtri', () => {
+  const bc = [{ range: '1-2', builds: 10, avgMin: 3 }, { range: '4-8', builds: 10, avgMin: 9 }]
+  const f = history([
+    { runId: 'a', repo: 'c:/x/repo', flowVersion: 2, groups: three('a'), buildContention: bc },
+    { runId: 'b', repo: 'c:/altro', flowVersion: 2, groups: three('b', 'saucier'), buildContention: [{ range: '1-2', builds: 5, avgMin: 3 }, { range: '8+', builds: 5, avgMin: 3 }] },
+  ])
+  assert.equal(run('--storico', f, '--repo', 'c:/x/repo', '--max-parallel').stdout, '2\n')
+  const p = run('--storico', f, '--repo', 'c:/x/repo', '--prompt').stdout
+  assert.match(p, /from 1 past run\(s\), 3 groups/)
+  assert.doesNotMatch(p, /saucier/)
+})
+
+test('--flow non valido: exit 2', () => {
+  assert.equal(run('--flow', 'x').code, 2)
+})

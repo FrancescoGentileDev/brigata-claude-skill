@@ -12,6 +12,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { loadRun, normRepo } from './comune.mjs'
 
 const argv = process.argv.slice(2)
 const opt = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined }
@@ -21,24 +22,10 @@ if (!target) { console.error('uso: node analisi-run.mjs <runId | wf_xxx.json> [-
 const BUILD = new RegExp(opt('--build') || '\\bmvnd?\\b|\\bgradlew?\\b')
 
 // ---------- locate run files ----------
-const findRunJson = (id) => {
-  if (fs.existsSync(id)) return path.resolve(id)
-  const root = path.join(os.homedir(), '.claude', 'projects')
-  for (const proj of fs.readdirSync(root)) {
-    const pdir = path.join(root, proj)
-    if (!fs.statSync(pdir).isDirectory()) continue
-    for (const sess of fs.readdirSync(pdir)) {
-      const f = path.join(pdir, sess, 'workflows', `${id}.json`)
-      if (fs.existsSync(f)) return f
-    }
-  }
-  return null
-}
-const runJson = findRunJson(target)
-if (!runJson) { console.error(`run non trovato: ${target}`); process.exit(2) }
-const run = JSON.parse(fs.readFileSync(runJson, 'utf8'))
-const runId = run.runId || path.basename(runJson, '.json')
-const agentsDir = path.join(path.dirname(path.dirname(runJson)), 'subagents', 'workflows', runId)
+// Il primo argomento è un runId o il percorso di un file di run (lo usa anche bench-score).
+let loaded
+try { loaded = loadRun(target) } catch (e) { console.error(e.message); process.exit(2) }
+const { file: runJson, run, runId, agentsDir } = loaded
 if (!fs.existsSync(agentsDir)) { console.error(`cartella agenti non trovata: ${agentsDir}`); process.exit(2) }
 
 const T = (s) => new Date(s).getTime() / 1000
@@ -154,7 +141,7 @@ for (const a of agents) {
 const groupOf = (label) => {
   let m
   if ((m = /^commis:test:([^:]+):/.exec(label))) return m[1]
-  if (/^passe:[^:]+:r\d+$/.test(label)) return null // menu cold-review lens, not a servizio group
+  if (/^passe:[^:]+:r\d+(:retry)?$/.test(label)) return null // menu cold-review lens (also its retry), not a servizio group
   if ((m = /^(?:passe|tournant):([^:]+)(?::.*)?$/.exec(label))) return m[1]
   if ((m = /^(?:partie|poissonnier|saucier|patissier):([^:]+)$/.exec(label))) return m[1]
   return null
@@ -207,6 +194,8 @@ if (argv.includes('--save')) {
   const statusOf = Object.fromEntries(((run.result && run.result.groups) || []).map((g) => [g.id, g.status]))
   const record = {
     runId,
+    repo: normRepo(run.args && run.args.repo),
+    flowVersion: (run.result && run.result.flowVersion) ?? 1,
     workflow: totals.workflow,
     task: (run.args && run.args.taskName) || null,
     date: run.timestamp || null,
