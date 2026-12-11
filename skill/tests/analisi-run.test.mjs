@@ -5,19 +5,20 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ROOT } from './_harness.mjs'
+import { normRepo } from '../comune.mjs'
 
 const SCRIPT = path.join(ROOT, 'analisi-run.mjs')
 const at = (sec) => new Date(Date.UTC(2026, 11, 9, 15, 0, sec)).toISOString()
 
 // A fake run: one group chain (station → commis + passe) with one mvn build of 120 s.
-const fakeRun = () => {
+const fakeRun = (extra = {}) => {
   const sess = fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-ar-'))
   const runId = 'wf_test-1'
   fs.mkdirSync(path.join(sess, 'workflows'))
   fs.writeFileSync(path.join(sess, 'workflows', `${runId}.json`), JSON.stringify({
     runId, workflowName: 'brigata-servizio', status: 'completed', durationMs: 600000, totalTokens: 123, timestamp: '2026-12-09T15:10:00Z',
-    args: { taskName: 'task', plan: { groups: [{ id: 'g1', station: 'partie', complexity: 'standard', files: ['A', 'B'], tests: ['T'] }, { id: 'g9', station: 'saucier', files: ['C'], tests: [] }] } },
-    result: { groups: [{ id: 'g1', status: 'servibile' }] },
+    args: { taskName: 'task', ...(extra.args || {}), plan: { groups: [{ id: 'g1', station: 'partie', complexity: 'standard', files: ['A', 'B'], tests: ['T'] }, { id: 'g9', station: 'saucier', files: ['C'], tests: [] }] } },
+    result: { groups: [{ id: 'g1', status: 'servibile' }], ...(extra.result || {}) },
   }))
   const dir = path.join(sess, 'subagents', 'workflows', runId)
   fs.mkdirSync(dir, { recursive: true })
@@ -90,4 +91,50 @@ test('--save: un record per run, sostituito se il run è già nello storico', ()
   assert.equal(g1.chainMinutes, 3.3)
   const g9 = rec.groups.find((g) => g.id === 'g9')
   assert.equal(g9.chainMinutes, null) // planned but never ran
+})
+
+const saveOf = (runJson) => {
+  const storico = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-st-')), 'runs.jsonl')
+  const r = spawnSync(process.execPath, [SCRIPT, runJson, '--save', '--storico', storico, '--json'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  return JSON.parse(fs.readFileSync(storico, 'utf8').trim().split('\n').at(-1))
+}
+
+test('--save: repo normalizzato con normRepo e flowVersion dal risultato', () => {
+  const rec = saveOf(fakeRun({ args: { repo: 'C:\\X\\Repo\\' }, result: { flowVersion: 2 } }))
+  assert.equal(rec.repo, normRepo('C:\\X\\Repo\\'))
+  assert.equal(rec.flowVersion, 2)
+  assert.equal(normRepo('C:\\X\\Repo', 'win32'), 'c:/x/repo')
+})
+
+test('--save: flowVersion mancante vale 1, repo mancante null', () => {
+  const rec = saveOf(fakeRun())
+  assert.equal(rec.flowVersion, 1)
+  assert.equal(rec.repo, null)
+})
+
+test('etichetta passe:<lente>:r<n>:retry: lente del menu, nessuna catena', () => {
+  const runJson = fakeRun()
+  const dir = path.join(path.dirname(path.dirname(runJson)), 'subagents', 'workflows', 'wf_test-1')
+  fs.writeFileSync(path.join(dir, 'agent-a7.meta.json'), JSON.stringify({ description: 'passe:confini:r1:retry', workflowPhase: 'Assaggio' }))
+  fs.writeFileSync(path.join(dir, 'agent-a7.jsonl'), JSON.stringify({ type: 'assistant', timestamp: at(160), message: { id: 'm20', model: 'claude-sonnet-5-5', usage: {}, content: [] } }))
+  const o = JSON.parse(spawnSync(process.execPath, [SCRIPT, runJson, '--json'], { encoding: 'utf8' }).stdout)
+  assert.deepEqual(o.chains.map((c) => c.group), ['g1'])
+  assert.equal(o.chains[0].agents, 4)
+  assert.equal(o.totals.agents, 7)
+})
+
+test('run da percorso: stesso output con --json; cartella agenti assente: exit 2', () => {
+  const runJson = fakeRun()
+  const r = spawnSync(process.execPath, [SCRIPT, runJson, '--json'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(JSON.parse(r.stdout).totals.runId, 'wf_test-1')
+  const sess = fs.mkdtempSync(path.join(os.tmpdir(), 'brigata-ar-'))
+  fs.mkdirSync(path.join(sess, 'workflows'))
+  const lone = path.join(sess, 'workflows', 'wf_x.json')
+  fs.writeFileSync(lone, JSON.stringify({ runId: 'wf_x' }))
+  const e = spawnSync(process.execPath, [SCRIPT, lone], { encoding: 'utf8' })
+  assert.equal(e.status, 2)
+  assert.match(e.stderr, /cartella agenti non trovata/)
+  assert.match(spawnSync(process.execPath, [SCRIPT, 'wf_non_esiste_xyz'], { encoding: 'utf8' }).stderr, /run non trovato: wf_non_esiste_xyz/)
 })
