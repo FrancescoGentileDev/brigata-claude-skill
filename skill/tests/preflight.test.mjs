@@ -116,6 +116,15 @@ test('reservedFiles degli args arrivano a checkPlan', withEnv(({ args }) => {
   assert.ok(preflight(args).errors.some((e) => e.startsWith('file riservato: src/B.js')))
 }))
 
+test('maxFiles degli args arriva a checkPlan e i suoi warning escono da preflight', withEnv(({ args }) => {
+  args.plan.groups[0].files = ['src/A.js', 'src/C.js']
+  assert.deepEqual(preflight(args).warnings, [])
+  args.maxFiles = { default: 1 }
+  const r = preflight(args)
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(r.warnings, ['gruppo g1 oltre il limite: 2 file, massimo 1 (partie)'])
+}))
+
 test('file del piano assente sul taskBranch, anche se esiste sul disco', withEnv(({ args }) => {
   args.plan.groups[0].files = ['src/Manca.js']
   fs.writeFileSync(path.join(args.repo, 'src', 'Manca.js'), 'x')
@@ -135,6 +144,13 @@ test('newFiles: assente va bene, già presente è errore', withEnv(({ args }) =>
   assert.ok(preflight(args).errors.includes('file nuovo già presente su feat: src/B.js'))
 }))
 
+test('newFiles con maiuscole diverse dai file del piano: stesso file, come in checkPlan', withEnv(({ args }) => {
+  args.plan.groups[0].files = ['src/A.js', 'src/Nuovo.js']
+  args.plan.groups[0].newFiles = ['src/nuovo.js']
+  assert.deepEqual(loadCheckPlan(path.join(ROOT, 'servizio.js'))(args.plan, {}).errors, [])
+  assert.deepEqual(preflight(args).errors, [])
+}))
+
 test('newFiles già presente su taskBranch con --resume: warning, non errore', withEnv(({ args }) => {
   args.plan.foundations.files = ['src/C.js']
   args.plan.foundations.newFiles = ['src/C.js']
@@ -149,6 +165,15 @@ test('branch assente: base e task', withEnv(({ args }) => {
   const r = preflight({ ...args, taskBranch: 'nope2' })
   assert.ok(r.errors.includes('branch assente: nope2'))
   assert.ok(r.errors.includes(`taskWorktree non è un worktree di nope2: ${args.taskWorktree}`))
+}))
+
+test('baseBranch remoto (origin/main): nessun errore; il taskBranch resta solo locale', withEnv(({ args }) => {
+  g(args.repo, 'update-ref', 'refs/remotes/origin/main', 'main')
+  const r = preflight({ ...args, baseBranch: 'origin/main' })
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(r.warnings, [])
+  assert.ok(preflight({ ...args, baseBranch: 'origin/nope' }).errors.includes('branch assente: origin/nope'))
+  assert.ok(preflight({ ...args, taskBranch: 'origin/main' }).errors.includes('branch assente: origin/main'))
 }))
 
 test('taskWorktree su un altro branch o su un altro percorso', withEnv(({ args }) => {
@@ -170,7 +195,7 @@ test('branch di gruppo esistente: errore; con --resume warning riuso', withEnv((
   assert.deepEqual(preflight(args).errors, ['branch di gruppo già presente: feat-g1'])
   const r = preflight(args, { resume: true })
   assert.deepEqual(r.errors, [])
-  assert.ok(r.warnings.includes('riuso: feat-g1'))
+  assert.deepEqual(r.warnings, ['riuso: feat-g1'])
 }))
 
 test('cartella di gruppo esistente: errore; con --resume warning riuso', withEnv(({ args }) => {
@@ -179,7 +204,18 @@ test('cartella di gruppo esistente: errore; con --resume warning riuso', withEnv
   assert.deepEqual(preflight(args).errors, [`cartella di gruppo già presente: ${dir}`])
   const r = preflight(args, { resume: true })
   assert.deepEqual(r.errors, [])
-  assert.ok(r.warnings.includes(`riuso: ${dir}`))
+  assert.deepEqual(r.warnings, [`riuso: ${dir}`])
+}))
+
+test('cartella di gruppo registrata in git ma cancellata dal disco: errore; con --resume warning riuso', withEnv(({ args }) => {
+  const dir = `${args.worktreeRoot}/P-g1`
+  g(args.repo, 'worktree', 'add', '-q', dir, '-b', 'altro')
+  fs.rmSync(dir, { recursive: true, force: true })
+  assert.ok(!fs.existsSync(dir))
+  assert.deepEqual(preflight(args).errors, [`cartella di gruppo già presente: ${dir}`])
+  const r = preflight(args, { resume: true })
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(r.warnings, [`riuso: ${dir}`])
 }))
 
 test('worktreeRoot non scrivibile: è un file', withEnv(({ args }) => {
@@ -234,6 +270,33 @@ test('task.md con file diversi e gruppo in più: warning', withEnv(({ args }) =>
   const w = preflight(args).warnings.find((x) => x.startsWith('task.md non allineato'))
   assert.ok(w.includes('gruppi di task.md non nel piano: g3'))
   assert.ok(w.includes('file diversi per g1'))
+}))
+
+// C4 section as the menu scribe writes it: a bold bullet without em dash before the phase A "File:" line, bold
+// signature and skeleton bullets under phase A, bold cases under a group entry, the same id again in phase C.
+// Only "- **<id>** — " entries with their "File:" line are groups.
+const TASK_MD_RICCO = (g1Files) => '# t\n\n## Parallelizzazione\n\n### Fase A\n\n- **Fondamenta**: contratti condivisi.\n\n'
+  + 'File: `src/Z.js`.\n\n- **src/Z.js** → g1\n- **Firma** — `fai(x)`\n\n### Fase B\n\n'
+  + `- **g1** — titolo. Stazione: partie.\n  File: ${g1Files.map((f) => `\`${f}\``).join(', ')}. Test: \`x\`.\n`
+  + '  - **Caso** — chiave mancante: errore\n  - **Altro caso**: senza trattino\n'
+  + '- **g2** — titolo\n  File: `src/B.js`. Test: `x`.\n\n### Fase C\n\n- **g1** — si fonde per primo.\n\n## Altro\n'
+
+test('task.md con voci in grassetto che non sono gruppi e un id ripetuto: contano solo le voci C4', withEnv(({ args }) => {
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD_RICCO(['src/A.js']))
+  assert.deepEqual(preflight(args).warnings, [])
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD_RICCO(['src/X.js']))
+  assert.deepEqual(preflight(args).warnings, ['task.md non allineato al piano: file diversi per g1'])
+}))
+
+test('cartelle nel piano: la barra finale si toglie, per git e per task.md', withEnv(({ args }) => {
+  args.plan.groups[1].files = ['src/B.js', 'docs/']
+  assert.ok(preflight(args).errors.includes('file assente su feat: docs'))
+  args.plan.groups[0].files = ['src/']
+  args.plan.groups[1].files = ['src/B.js']
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD(ENTRY('g1', ['src']) + ENTRY('g2', ['src/B.js'])))
+  const r = preflight(args)
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(r.warnings, [])
 }))
 
 const TASK_MD_EN = (entries) => `# t\n\n## Parallelization\n\n### Phase A\n\n- **base** note\n\n### Phase B\n\n${entries}\n\n## Other\n\n- **Decision** — no file line\n`

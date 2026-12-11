@@ -53,8 +53,10 @@ function listWorktrees(repo) {
 }
 
 // Groups of task.md in the C4 format: "- **<id>** — ..." then a "File: `a`, `b`" line. Map id -> files, or null.
-// Sotto il titolo "## Parallelizzazione" conta ogni voce in grassetto. Senza quel titolo (documento in un'altra
-// lingua, titolo cambiato) si legge tutto il file e contano solo le voci "- **<id>** — " con una riga "File:".
+// Con il titolo "## Parallelizzazione" si legge solo quella sezione; senza (documento in un'altra lingua, titolo
+// cambiato) si legge tutto il file. In entrambi i casi una voce "- **<id>** — " diventa un gruppo solo quando
+// arriva la sua riga "File:": le voci in grassetto di firme, skeleton e casi non sono gruppi. Se lo stesso id
+// torna più avanti (per esempio in fase C) vale la prima riga "File:" trovata.
 function readTaskMd(taskDir) {
   let text
   try { text = fs.readFileSync(path.join(taskDir, 'task.md'), 'utf8') } catch { return null }
@@ -65,19 +67,15 @@ function readTaskMd(taskDir) {
   let cur = null
   for (let i = byHeading ? start + 1 : 0; i < lines.length; i++) {
     const l = lines[i]
-    if (/^#{1,2}\s/.test(l)) {
-      if (byHeading) break
+    if (/^#{1,6}\s/.test(l)) {
+      if (byHeading && /^#{1,2}\s/.test(l)) break
       cur = null
       continue
     }
-    const m = (byHeading ? /^\s*-\s+\*\*([^*]+)\*\*/ : /^\s*-\s+\*\*([^*]+)\*\*\s*\u2014/).exec(l)
-    if (m) {
-      cur = m[1].trim()
-      if (byHeading) entries.set(cur, null)
-      continue
-    }
-    if (!byHeading && /^-\s/.test(l)) { cur = null; continue }
-    if (cur && !(entries.has(cur) && entries.get(cur) !== null)) {
+    const m = /^\s*-\s+\*\*([^*]+)\*\*\s*\u2014/.exec(l)
+    if (m) { cur = m[1].trim(); continue }
+    if (/^-\s/.test(l)) { cur = null; continue }
+    if (cur && !entries.has(cur)) {
       const f = /^\s*File:\s*(.*)$/.exec(l)
       if (f) {
         const seg = f[1].split(/\bTest:/)[0]
@@ -118,7 +116,9 @@ export function preflight(args, { resume = false } = {}) {
 
   // branches
   const branchExists = (b) => gitOk(A.repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`])
-  const baseOk = branchExists(A.baseBranch)
+  // servizio.js usa baseBranch solo in git diff e git log, dove vale anche un branch remoto (origin/develop).
+  // taskBranch e i branch di gruppo restano locali: servono a worktree add -b.
+  const baseOk = branchExists(A.baseBranch) || gitOk(A.repo, ['rev-parse', '--verify', '--quiet', `refs/remotes/${A.baseBranch}`])
   const taskOk = branchExists(A.taskBranch)
   if (!baseOk) errors.push(`branch assente: ${A.baseBranch}`)
   if (A.taskBranch !== A.baseBranch && !taskOk) errors.push(`branch assente: ${A.taskBranch}`)
@@ -126,14 +126,17 @@ export function preflight(args, { resume = false } = {}) {
   // plan files on the task branch (git, never fs)
   if (taskOk) {
     const fnd = plan.foundations || {}
-    const newKeys = new Set([...arr(fnd.newFiles), ...arr(plan.groups).flatMap((g) => arr(g && g.newFiles))].map((p) => cleanPath(p)))
+    const newPaths = [...arr(fnd.newFiles), ...arr(plan.groups).flatMap((g) => arr(g && g.newFiles))].map((p) => cleanPath(p))
+    // Un file è nuovo se compare in newFiles con qualunque maiuscola, come in checkPlan;
+    // cat-file invece usa il percorso così come è scritto, perché git distingue le maiuscole.
+    const newKeys = new Set(newPaths.map((p) => p.toLowerCase()))
     const files = new Set()
     for (const x of arr(fnd.files)) files.add(cleanPath(x))
     for (const g of arr(plan.groups)) for (const x of arr(g && g.files)) files.add(cleanPath(x))
-    for (const f of new Set([...files, ...newKeys])) {
+    for (const f of new Set([...files, ...newPaths])) {
       if (/^([A-Za-z]:|\/)/.test(f) || f.includes('\\') || f.split('/').includes('..')) continue
       const present = gitOk(A.repo, ['cat-file', '-e', `${A.taskBranch}:${f}`])
-      if (newKeys.has(f)) {
+      if (newKeys.has(f.toLowerCase())) {
         // In ripresa il commit delle fondamenta è già su taskBranch: un file nuovo già presente si riusa, non è un errore.
         if (present) (resume ? warnings : errors).push(`file nuovo già presente su ${A.taskBranch}: ${f}`)
       } else if (!present) errors.push(`file assente su ${A.taskBranch}: ${f}`)
@@ -141,20 +144,22 @@ export function preflight(args, { resume = false } = {}) {
   }
 
   // task worktree
-  let twOk = false
-  try {
-    const want = normRepo(A.taskWorktree)
-    twOk = listWorktrees(A.repo).some((w) => normRepo(w.path) === want && w.branch === A.taskBranch)
-  } catch { /* repo unreadable: reported below */ }
+  let worktrees = []
+  try { worktrees = listWorktrees(A.repo) } catch { /* repo unreadable: reported below */ }
+  const want = normRepo(A.taskWorktree)
+  const twOk = worktrees.some((w) => normRepo(w.path) === want && w.branch === A.taskBranch)
   if (!twOk) errors.push(`taskWorktree non è un worktree di ${A.taskBranch}: ${A.taskWorktree}`)
 
   // group branches and folders
+  // Una cartella conta anche se è solo registrata in git (worktree cancellato dal disco ma non ripulito con prune):
+  // la spec chiede che non esista né in git né sul disco, e worktree add fallirebbe nella stazione.
+  const registered = new Set(worktrees.map((w) => normRepo(w.path)))
   for (const g of groupNames(A)) {
     if (branchExists(g.branch)) {
       if (resume) warnings.push(`riuso: ${g.branch}`)
       else errors.push(`branch di gruppo già presente: ${g.branch}`)
     }
-    if (fs.existsSync(g.worktree)) {
+    if (fs.existsSync(g.worktree) || registered.has(normRepo(g.worktree))) {
       if (resume) warnings.push(`riuso: ${g.worktree}`)
       else errors.push(`cartella di gruppo già presente: ${g.worktree}`)
     }
