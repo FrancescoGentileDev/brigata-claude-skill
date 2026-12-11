@@ -604,7 +604,7 @@ test('--compare: righe illeggibili contate e segnalate, anche senza record della
   assert.deepEqual(p.stdout.trim().split('\n'), [`nessun record per la task nessuna in ${b.storico}`, `3 righe illeggibili in ${b.storico}`])
   fs.writeFileSync(b.storico, '{"rotto"\n')
   p = spawnSync(process.execPath, [SCRIPT, '--compare', '--task', TASK, '--storico', b.storico], { encoding: 'utf8' })
-  assert.match(p.stdout, new RegExp(`^1 riga illeggibile in `, 'm'))
+  assert.ok(p.stdout.split(/\r?\n/).includes(`1 righe illeggibili in ${b.storico}`), p.stdout)
 })
 
 test('--compare: totale con una sola parte (menu o servizio) vale n/d', () => {
@@ -800,7 +800,7 @@ test('pulizia del worktree golden fallita (processo rimasto in vita): risultato 
   const pidFile = path.join(b.out, 'appeso.pid')
   // Come una JVM di surefire che resta viva: un processo staccato con la cartella di lavoro nel worktree golden.
   const hang = "import { spawn } from 'node:child_process'\n" + FAKE_GOLDEN.replace('process.exit(bad ? 1 : 0)',
-    "const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { cwd: process.cwd(), detached: true, stdio: 'ignore' })\n"
+    "const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { cwd: process.cwd(), detached: true, stdio: 'ignore' })\n"
     + "fs.writeFileSync(process.env.BENCH_PID_FILE, String(c.pid))\nc.unref()\nprocess.exit(bad ? 1 : 0)")
   put(b.out, 'golden-appeso.mjs', hang)
   const cmd = `node "${path.join(b.out, 'golden-appeso.mjs').replace(/\\/g, '/')}" {tests}`
@@ -812,6 +812,14 @@ test('pulizia del worktree golden fallita (processo rimasto in vita): risultato 
     const rec = records(b).at(-1)
     assert.deepEqual(rec.golden, { passed: 2, total: 2 })
     assert.ok(rec.notes.some((n) => /^golden: worktree golden non rimosso: /.test(n)), rec.notes.join('\n'))
+    // Il worktree avanzato è ancora in uso: il punteggio seguente non lo toglie, ma finisce lo stesso.
+    const again = spawnSync(process.execPath, [SCRIPT, '--bench', b.out, '--menu', r.menuFile, '--servizio', r.servFile,
+      '--tasks', b.tasks, '--storico', b.storico, '--golden-cmd', b.goldenCmd], { encoding: 'utf8', timeout: 60000 })
+    assert.equal(again.status, 0, again.stderr + again.stdout)
+    const rec2 = records(b).at(-1)
+    assert.deepEqual(rec2.golden, { passed: 0, total: 2 })
+    assert.match(trap(rec2, 'golden').evidence, /^worktree golden non rimosso: /)
+    assert.ok(rec2.notes.some((n) => /^golden: worktree golden non rimosso: /.test(n)), rec2.notes.join('\n'))
   } finally {
     if (fs.existsSync(pidFile)) try { process.kill(Number(fs.readFileSync(pidFile, 'utf8'))) } catch { /* già finito */ }
   }

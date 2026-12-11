@@ -478,7 +478,7 @@ function compare(o) {
   const n = o.n || 5
   const file = storicoFile(o)
   const { records, unreadable } = readStorico(file)
-  const warn = unreadable ? [`${unreadable} ${unreadable === 1 ? 'riga illeggibile' : 'righe illeggibili'} in ${file}`] : []
+  const warn = unreadable ? [`${unreadable} righe illeggibili in ${file}`] : []
   const recs = records
     .filter((r) => r.task === task)
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
