@@ -18,6 +18,10 @@ export const meta = {
 // stations: project hints for assigning groups to stations (e.g. frontend path).
 // docLanguage: language of human-facing documents; default: the project's language.
 // calibration: group-size limits from past runs (calibrazione.mjs --prompt); replaces the ~6-file default.
+// reservedFiles?: string[] globs of project reserved files (phase C only); checkPlan errors on them.
+// maxFiles?: { <station>: n, default: n } (calibrazione.mjs JSON key maxFiles); checkPlan warns over it.
+//   checkPlan runs on every plan and revision before the scribes; errors → sous-chef:correzione-piano:<n>
+//   (max 2 per run), what is left goes back in planCheck.
 // size: 'piccola' | 'media' | 'grande' (default 'media'): sous-chef effort (medium/high/xhigh) and doc length.
 // scribes: false = the sous-chef writes task.md and walkthrough.md itself (old flow); default: two commis
 //   write them in parallel from the structured plan, the sous-chef only decides.
@@ -246,6 +250,16 @@ const PLAN_SCHEMA = {
         files: { type: 'array', items: { type: 'string' } },
         description: { type: 'string' },
         complexity: TIER,
+        newFiles: { type: 'array', items: { type: 'string' } },
+        signatures: { type: 'array', items: { type: 'string' } },
+        skeletons: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: { file: { type: 'string' }, group: { type: 'string' } },
+            required: ['file', 'group'],
+          },
+        },
       },
       required: ['files', 'description', 'complexity'],
     },
@@ -261,6 +275,8 @@ const PLAN_SCHEMA = {
           complexity: TIER,
           station: STATION,
           rationale: { type: 'string' },
+          cases: { type: 'array', items: { type: 'string' } },
+          newFiles: { type: 'array', items: { type: 'string' } },
         },
         required: ['id', 'title', 'files', 'tests', 'complexity', 'station', 'rationale'],
       },
@@ -308,6 +324,7 @@ const RICH_PLAN_SCHEMA = {
         required: ['option', 'rejectedBecause'],
       },
     },
+    risks: { type: 'array', items: { type: 'string' } },
   },
   required: [...PLAN_SCHEMA.required, 'problem', 'currentArchitecture', 'solution', 'steps', 'facts', 'impacts', 'alternatives'],
 }
@@ -333,6 +350,21 @@ const VERDICT_SCHEMA = {
   },
   required: ['verdict', 'guesses', 'understanding', 'breaks'],
 }
+const CONTEXT_SCHEMA = {
+  type: 'object',
+  properties: { path: { type: 'string' }, summary: { type: 'string' } },
+  required: ['path', 'summary'],
+}
+// dropped: plan items the scribe left out of the doc; logged, never retried.
+const SCRIBE_SCHEMA = {
+  type: 'object',
+  properties: {
+    path: { type: 'string' },
+    lines: { type: 'number' },
+    dropped: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['path', 'lines', 'dropped'],
+}
 
 // Docs sized to the task: a long walkthrough costs writing time and every reviewer's reading time.
 const DOC_RULES = `Doc size (task size "${SIZE}"):
@@ -349,7 +381,15 @@ const PLAN_RULES = `Plan rules:
   a bigger slice → split it into independent groups, or move shared pieces to phase A.${A.calibration ? `
 - ${A.calibration}` : ''}
 - Two groups never share a file. Project reserved files (build, master changelog, config, authorization,
-  workflow, docs) only in phase C.
+  workflow, docs) only in phase C.${Array.isArray(A.reservedFiles) && A.reservedFiles.length ? `
+  Reserved files of this project (globs): ${A.reservedFiles.join(', ')}.` : ''}
+- Groups run in parallel from the task branch: a group calls only existing code and foundations.signatures,
+  never code another group adds. A signature change that forces edits in existing callers or tests is done
+  by the boucher in phase A.
+- Plan fields for the cooks, copied verbatim into task.md: groups[].cases (one line per test case: name,
+  setup, expected value; max ~8 per group); groups[].newFiles and foundations.newFiles (the files to create,
+  subsets of files); foundations.signatures (exact public types, constructors, methods phase A creates);
+  foundations.skeletons [{ file, group }] (a file phase A creates empty and one group fills).
 - complexity: "meccanico" (boilerplate, existing pattern), "standard" (normal slice), "delicato" (security,
   concurrency, data migrations, workflow, non-obvious domain). Picks the agent model.
   Judge each group by its own files, not by the task: a 2-3 file group following an existing pattern is
@@ -380,8 +420,8 @@ Read only what concerns the task. Write ${CTX_MD} (create dir if missing), max ~
 domain rules, relevant decisions and corrections, open points, conventions, permissions, tables, events,
 workflows involved. Every fact with source (file + section). No solutions, no code.
 ${INTERNAL} This file is internal: terse English.
-Return file path + 5-line summary.`,
-    { label: 'communard', phase: 'Communard', model: 'sonnet', effort: 'medium' },
+Return { path, summary }: path of the written file, summary max 5 lines.`,
+    { label: 'communard', phase: 'Communard', model: 'sonnet', effort: 'medium', schema: CONTEXT_SCHEMA },
   )
   if (!context) log('ATTENZIONE: il communard non ha prodotto il contesto, gli agenti leggeranno da soli')
 }
@@ -410,11 +450,12 @@ let plan = await call(
 Request: ${A.task}
 Commis inventory (JSON): ${JSON.stringify(maps)}
 ${CTX_LINE}
+Files already in ${A.taskDir} (task.md, walkthrough.md, conoscenza-bozze.md) are from earlier runs: never read them.
 ${SCRIBES
     ? `Verify in code only what the inventory leaves open, then decide the plan. Write no file: two commis
 write ${TASK_MD} and ${WALK_MD} from your return value alone. So the return carries every fact the docs
 need, each with its source (file:line, config, table), the steps for the task.md checklist, one line per
-Impact section ("none" when none) and the rejected alternatives. Fields for the docs: ${DOC_LANG}, concise.`
+Impact section ("none" when none), the rejected alternatives and the risks. Fields for the docs: ${DOC_LANG}, concise.`
     : `Verify in code what you need, then write ${TASK_MD} and ${WALK_MD} (create dir if missing).`}
 Do not touch repo code.
 ${PLAN_RULES}
@@ -422,6 +463,44 @@ Return the structured plan${SCRIBES ? '' : ', consistent with both files'}.`,
   { label: 'sous-chef:piano', phase: 'Menu', model: 'opus', effort: CHEF_EFFORT, schema: SCRIBES ? RICH_PLAN_SCHEMA : PLAN_SCHEMA, advisor: SIZE !== 'piccola' },
 )
 if (!plan) throw new Error('il sous-chef non ha prodotto il piano')
+
+// Zero-cost gate: checkPlan on every written plan, before the scribes. Errors → a sous-chef correction,
+// at most MAX_FIXES over the whole run (a null answer counts too); then go on, errors stay in planCheck.
+const MAX_FIXES = 2
+const CHECK_OPTS = { reservedFiles: A.reservedFiles, maxFiles: A.maxFiles }
+let fixes = 0
+let planCheck = { errors: [], warnings: [] }
+const gate = async (ph) => {
+  planCheck = checkPlan(plan, CHECK_OPTS)
+  while (planCheck.errors.length && fixes < MAX_FIXES) {
+    fixes++
+    const n = fixes
+    log(`controllo del piano: ${planCheck.errors.length} errori, correzione-piano:${n}`)
+    const fixed = await call(
+      `Role: sous-chef. The mechanical plan check found errors in the plan of task "${A.taskName}".
+Errors:
+${planCheck.errors.map((e) => `- ${e}`).join('\n')}
+Current plan (JSON): ${JSON.stringify(plan)}
+${SCRIBES
+    ? `Fix every error, change nothing else. Write no file: two commis rewrite ${TASK_MD} and ${WALK_MD} from your
+return value alone. Return the whole plan, every field, not only what changed.`
+    : `Fix every error, change nothing else, and update ${TASK_MD} and ${WALK_MD} to match.`}
+Do not touch repo code.
+${PLAN_RULES}
+Return the updated structured plan.`,
+      { label: `sous-chef:correzione-piano:${n}`, phase: ph, model: 'opus', effort: CHEF_EFFORT, schema: SCRIBES ? RICH_PLAN_SCHEMA : PLAN_SCHEMA },
+    )
+    if (!fixed) {
+      log(`correzione-piano:${n} senza risposta, piano invariato`)
+      continue
+    }
+    plan = fixed
+    planCheck = checkPlan(plan, CHECK_OPTS)
+  }
+  if (planCheck.errors.length) log(`ATTENZIONE: il piano resta con errori del controllo: ${planCheck.errors.join('; ')}`)
+  if (planCheck.warnings.length) log(`controllo del piano, avvisi: ${planCheck.warnings.join('; ')}`)
+}
+await gate('Menu')
 
 // The two docs share only the plan: they are written at the same time. Also after every revision, so the
 // scribes stay the only writers and the docs always match the rich plan.
@@ -431,25 +510,42 @@ const writeDocs = async (round) => {
     `Role: commis of the brigade, scribe. Write ${file} (create dir if missing) for task "${A.taskName}".
 ${what}
 Sources, and the only ones: the sous-chef plan (JSON) ${JSON.stringify(plan)}
-Commis inventory (JSON): ${JSON.stringify(maps)}
-${CTX_LINE}
+Commis inventory (JSON): ${JSON.stringify(maps)}${context ? `
+Task context: ${CTX_MD}` : ''}
 Add no fact, decision or file that is not in these sources. Do not open repo code except to check a path.
 ${round ? `The file already exists from an earlier version of the plan: rewrite it to match this plan, keep its
-structure, drop what the plan no longer says.
-` : ''}Do not touch any other file.
+structure, drop what the plan no longer says.` : `Overwrite the file if it exists: do not read the old one.`}
+A section whose plan field is missing or empty: one line "none" in ${DOC_LANG}, never invented.
+Do not touch any other file.
 ${EXTERNAL(file)}
 ${DOC_RULES}
-Return the file path and its line count.`,
-    { label: `commis:${file === TASK_MD ? 'task-md' : 'walkthrough'}${sfx}`, phase: 'Scrittura', model: 'sonnet', effort: 'medium' },
+Return { path, lines, dropped }: lines = line count of the written file; dropped = plan items you left out
+(empty when none).`,
+    { label: `commis:${file === TASK_MD ? 'task-md' : 'walkthrough'}${sfx}`, phase: 'Scrittura', model: 'sonnet', effort: 'medium', schema: SCRIBE_SCHEMA },
   )
   const written = await parallel([
     () => scribe(TASK_MD, `Format: task.md of the project rules (AGENTS.md/CLAUDE.md). Steps = plan.steps as a "- [ ]" checklist.
-Parallelization section: phase A foundations, phase B one entry per group (id, title, station, complexity,
-files, tests), phase C integration with its reserved files.`),
+Parallelization section, heading exactly "## Parallelizzazione" (level 2, this literal text in every doc language):
+phase A foundations, phase B one entry per group, phase C integration with its reserved files.
+Phase B entry format (preflight parses it; keep "- **<id>** — " and "  File: " literal, other words in the doc language):
+- **<id>** — <title>. Station: <station>. Complexity: <complexity>.
+  File: \`<file>\`, \`<file>\`. Test: \`<test>\`, \`<test>\`.
+Copy verbatim, one line each: groups[].cases under their group entry, foundations.signatures and
+foundations.skeletons (file → group) under phase A. Mark the files of foundations.newFiles and
+groups[].newFiles as new. Verbatim plan lines do not count toward the line cap and are exempt from
+"each fact once".`),
     () => scribe(WALK_MD, `Format: walkthrough.md of the project rules (AGENTS.md/CLAUDE.md), every section filled.
-Each fact from plan.facts with its source. Impact sections from plan.impacts, alternatives from plan.alternatives.`),
+Each fact from plan.facts with its source. Impact sections from plan.impacts, alternatives from plan.alternatives,
+risks from plan.risks.`),
   ])
   if (written.some((w) => !w)) throw new Error('uno scrivano non ha scritto il suo documento')
+  const limit = SIZES[SIZE].walkLines
+  const lines = Number(written[1].lines)
+  if (lines > limit * 1.15) log(`walkthrough.md: ${lines} righe, oltre il limite di ${limit} (+15%)`)
+  for (const [i, file] of [[0, 'task.md'], [1, 'walkthrough.md']]) {
+    const dropped = Array.isArray(written[i].dropped) ? written[i].dropped : []
+    if (dropped.length) log(`${file}: lo scrivano ha tralasciato ${dropped.length} voci del piano: ${dropped.join('; ')}`)
+  }
 }
 
 if (SCRIBES) {
@@ -462,27 +558,44 @@ const LENSES = [
   { key: 'dominio', role: 'revisioneDominio', focus: 'edge cases, data volumes, API and schema backward compatibility, unstated assumptions' },
   { key: 'sicurezza', role: 'revisioneSicurezza', focus: 'permissions and auth, events and retry, workflow and correlation, per-environment config' },
 ]
-
-phase('Assaggio')
-const rounds = []
-let clear = false
-for (let round = 1; round <= MAX_ROUNDS && !clear; round++) {
-  const verdicts = (await parallel(LENSES.map((l) => () => call(
-    `Role: passe of the brigade. Cold review: you did not write the plan.
+const lens = (l, label) => call(
+  `Role: passe of the brigade. Cold review: you did not write the plan.
 Read ${TASK_MD} and ${WALK_MD}. You may read repo ${A.repo}, not the knowledge base:
 the plan must stand alone.
 1. List every point where you had to guess.
 2. Summarize what you understood, 5-10 lines.
-3. Try to break the plan through this lens: ${l.focus}.
+3. Try to break the plan through this lens: ${l.focus}.${l.key === 'confini' && planCheck.warnings.length ? `
+mechanical checks already done: ${planCheck.warnings.join('; ')}; focus on hidden dependencies` : ''}
 CLEAR only if an agent could implement its group with no design decisions.
 ${INTERNAL}`,
-    { label: `passe:${l.key}:r${round}`, phase: 'Assaggio', model: 'opus', effort: 'high', schema: VERDICT_SCHEMA, ...as(l.role) },
-  )))).filter(Boolean)
+  { label, phase: 'Assaggio', model: 'opus', effort: 'high', schema: VERDICT_SCHEMA, ...as(l.role) },
+)
+
+phase('Assaggio')
+// Every round reruns all three lenses: no verdict is carried over from an earlier round. A null lens gets
+// one retry in the same round, only when no lens is NOT CLEAR; the retry is neither a round nor a revision.
+const rounds = []
+let clear = false
+let last = null // lens key -> verdict or null, last round after the retry
+for (let round = 1; round <= MAX_ROUNDS && !clear; round++) {
+  const got = await parallel(LENSES.map((l) => () => lens(l, `passe:${l.key}:r${round}`)))
+  last = Object.fromEntries(LENSES.map((l, i) => [l.key, got[i] || null]))
+  const nulls = () => LENSES.filter((l) => !last[l.key])
+  const notClearOf = () => LENSES.filter((l) => last[l.key] && last[l.key].verdict !== 'CLEAR')
+  if (!notClearOf().length && nulls().length) {
+    const retry = nulls()
+    const again = await parallel(retry.map((l) => () => lens(l, `passe:${l.key}:r${round}:retry`)))
+    retry.forEach((l, i) => { last[l.key] = again[i] || null })
+    for (const l of nulls()) log(`lente ${l.key} senza verdetto`)
+  }
+  const verdicts = LENSES.filter((l) => last[l.key]).map((l) => ({ lens: l.key, ...last[l.key] }))
   const notClear = verdicts.filter((v) => v.verdict !== 'CLEAR')
   rounds.push({ round, verdicts })
   clear = verdicts.length === LENSES.length && notClear.length === 0
   log(`giro ${round}: ${verdicts.length - notClear.length}/${LENSES.length} CLEAR`)
   if (clear || round === MAX_ROUNDS) break
+  // Never a revision with an empty list: lenses still null after the retry and nothing NOT CLEAR end the loop.
+  if (!notClear.length) break
   // With scribes the sous-chef revises the rich plan and writes no file: the scribes rewrite both docs.
   const revised = await call(
     `Role: sous-chef. Cold review found problems in the plan of task "${A.taskName}".
@@ -503,6 +616,7 @@ Return the updated structured plan.`,
     continue
   }
   plan = revised
+  await gate('Assaggio')
   if (SCRIBES) {
     phase('Scrittura')
     await writeDocs(round)
@@ -510,4 +624,21 @@ Return the updated structured plan.`,
   }
 }
 
-return { taskName: A.taskName, size: SIZE, scribes: SCRIBES, taskMd: TASK_MD, walkthroughMd: WALK_MD, contextMd: context ? CTX_MD : null, clear, plan, rounds, flowVersion: FLOW_VERSION }
+// From the last round only: lenses still null, and guesses of CLEAR lenses (exact-text dedup, lens order).
+const missingLenses = last ? LENSES.filter((l) => !last[l.key]).map((l) => l.key) : []
+const guesses = []
+const seenGuess = new Set()
+for (const l of LENSES) {
+  const v = last && last[l.key]
+  if (!v || v.verdict !== 'CLEAR') continue
+  for (const g of Array.isArray(v.guesses) ? v.guesses : []) {
+    if (seenGuess.has(g)) continue
+    seenGuess.add(g)
+    guesses.push({ lens: l.key, guess: g })
+  }
+}
+
+return {
+  taskName: A.taskName, size: SIZE, scribes: SCRIBES, taskMd: TASK_MD, walkthroughMd: WALK_MD,
+  contextMd: context ? CTX_MD : null, clear, plan, rounds, planCheck, guesses, missingLenses, flowVersion: FLOW_VERSION,
+}

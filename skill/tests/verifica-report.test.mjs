@@ -37,9 +37,27 @@ const repo = () => {
   return { dir, write }
 }
 
-const run = (...args) => {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+const runEnv = (env, ...args) => {
+  // Su Windows i nomi delle variabili non distinguono maiuscole: si tolgono le varianti prima di sovrascrivere.
+  const over = new Set(Object.keys(env).map((k) => k.toLowerCase()))
+  const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !over.has(k.toLowerCase())))
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...base, ...env } })
   return { code: r.status, out: JSON.parse(r.stdout) }
+}
+const run = (...args) => runEnv({}, ...args)
+
+// Un comando che finisce con exit code null. Su Windows la shell (ComSpec) non esiste e lo spawn fallisce;
+// su POSIX la shell si uccide da sola con SIGKILL.
+const nullExit = process.platform === 'win32'
+  ? { env: { ComSpec: path.join(os.tmpdir(), 'non-esiste-brigata', 'cmd.exe') }, cmd: ['node', '-e', '0'] }
+  : { env: {}, cmd: ['kill', '-9', '$$'] }
+
+// Un report con mtime nel futuro: fresco per qualunque run, anche se scritto prima. Verde salvo opts.
+const writeFuture = (dir, cls, opts = {}) => {
+  const f = path.join(dir, 'target', 'surefire-reports', `TEST-${cls}.xml`)
+  fs.writeFileSync(f, report(cls, opts))
+  const t = new Date(Date.now() + 60 * 1000)
+  fs.utimesSync(f, t, t)
 }
 
 test('report freschi e albero pulito: riuso, nessuna build', () => {
@@ -97,13 +115,214 @@ fs.writeFileSync('target/surefire-reports/TEST-com.x.ATest.xml', ${JSON.stringif
   assert.ok(fs.existsSync(r.out.log))
 })
 
-test('comando che fallisce: exit code e righe d\'errore', () => {
+test('comando che fallisce con pattern di compilazione: cause compile', () => {
   const { dir } = repo()
   const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("[ERROR] COMPILATION ERROR"); process.exit(3)')
   assert.equal(r.code, 1)
   assert.equal(r.out.exitCode, 3)
+  assert.equal(r.out.cause, 'compile')
   assert.equal(r.out.compileError, true)
+  assert.equal(r.out.report.cause, 'compile')
   assert.ok(r.out.errorLines.some((l) => l.includes('COMPILATION ERROR')))
+})
+
+test('exit 1 senza segnali e zero report: unknown, non più compile', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'process.exit(1)')
+  assert.equal(r.out.cause, 'unknown')
+  assert.equal(r.out.compileError, false)
+})
+
+test('Could not resolve dependencies con exit 1: infra, compileError false', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("[ERROR] Could not resolve dependencies for project"); process.exit(1)')
+  assert.equal(r.out.cause, 'infra')
+  assert.equal(r.out.compileError, false)
+})
+
+test('infra vince su compile quando compaiono entrambi', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("COMPILATION ERROR\\nUnknownHostException"); process.exit(1)')
+  assert.equal(r.out.cause, 'infra')
+})
+
+test('pattern infra senza distinzione di maiuscole', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("connection REFUSED"); process.exit(1)')
+  assert.equal(r.out.exitCode, 1)
+  assert.equal(r.out.cause, 'infra')
+})
+
+test('exit 0 con testo infra e un report mancante: missing-report, non infra', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("Connection refused: ENOENT")')
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, 0)
+  assert.deepEqual(r.out.missing, ['ATest'])
+  assert.equal(r.out.cause, 'missing-report')
+  assert.equal(r.code, 1)
+})
+
+test('compile vince su test: exit non zero, COMPILATION ERROR e report fresco con failure', () => {
+  const { dir } = repo()
+  writeFuture(dir, 'com.x.ATest', { failures: 1 })
+  // Albero sporco: niente riuso dei report, il comando gira.
+  fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n')
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("[ERROR] COMPILATION ERROR"); process.exit(1)')
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, 1)
+  assert.equal(r.out.totals.failures, 1)
+  assert.equal(r.out.cause, 'compile')
+  assert.equal(r.out.compileError, true)
+})
+
+test('test vince su missing-report: exit 0, una classe fallisce e un\'altra non ha report', () => {
+  const { dir } = repo()
+  writeFuture(dir, 'com.x.ATest', { failures: 1 })
+  const r = run('--worktree', dir, '--tests', 'ATest,ZTest', '--', 'node', '-e', '0')
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, 0)
+  assert.deepEqual(r.out.missing, ['ZTest'])
+  assert.equal(r.out.totals.failures, 1)
+  assert.equal(r.out.cause, 'test')
+})
+
+test('exit code null: il motivo nel log e in testa ai details', () => {
+  const { dir } = repo()
+  const r = runEnv(nullExit.env, '--worktree', dir, '--tests', 'ATest', '--', ...nullExit.cmd)
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, null)
+  assert.equal(r.out.cause, 'infra')
+  assert.match(r.out.report.details[0], /^command (not completed: .*ENOENT|killed by signal SIGKILL)$/)
+  assert.match(fs.readFileSync(r.out.log, 'utf8'), /command (not completed: .*ENOENT|killed by signal SIGKILL)/)
+})
+
+// Su Windows exit code null arriva solo da uno spawn fallito, che non produce output: il caso gira su POSIX.
+test('exit code null con testo di compilazione: infra prima di compile',
+  { skip: process.platform === 'win32' && 'su Windows exit code null non ha output' }, () => {
+    const { dir } = repo()
+    const r = run('--worktree', dir, '--tests', 'ATest', '--', 'sh', '-c', 'echo COMPILATION ERROR; kill -9 $$')
+    assert.equal(r.out.exitCode, null)
+    assert.match(fs.readFileSync(r.out.log, 'utf8'), /COMPILATION ERROR/)
+    assert.equal(r.out.cause, 'infra')
+    assert.equal(r.out.compileError, false)
+  })
+
+test('exit code null con --all e zero report: infra, non verde', () => {
+  const { dir } = repo()
+  const r = runEnv(nullExit.env, '--worktree', dir, '--all', '--', ...nullExit.cmd)
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, null)
+  assert.equal(r.out.passed, false)
+  assert.equal(r.out.cause, 'infra')
+  assert.equal(r.out.report.passed, false)
+  assert.equal(r.out.report.cause, 'infra')
+  assert.equal(r.code, 1)
+})
+
+test('exit code null con report freschi e verdi: infra, non verde', () => {
+  const { dir } = repo()
+  writeFuture(dir, 'com.x.ATest')
+  const all = runEnv(nullExit.env, '--worktree', dir, '--all', '--', ...nullExit.cmd)
+  assert.equal(all.out.reportFiles, 1)
+  assert.equal(all.out.passed, false)
+  assert.equal(all.out.cause, 'infra')
+  // Albero sporco: niente riuso, il comando gira anche in modalità gruppo.
+  fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n')
+  const group = runEnv(nullExit.env, '--worktree', dir, '--tests', 'ATest', '--', ...nullExit.cmd)
+  assert.equal(group.out.source, 'run')
+  assert.equal(group.out.reportFiles, 1)
+  assert.equal(group.out.passed, false)
+  assert.equal(group.out.cause, 'infra')
+  assert.equal(group.code, 1)
+})
+
+test('report.details: casi falliti poi errorLines, al massimo 30 voci', () => {
+  const { dir } = repo()
+  const cases = Array.from({ length: 10 }, (_, i) =>
+    `<testcase name="t${i}" classname="com.x.ATest"><failure message="m${i}">s</failure></testcase>`).join('')
+  const f = path.join(dir, 'target', 'surefire-reports', 'TEST-com.x.ATest.xml')
+  fs.writeFileSync(f, `<testsuite name="com.x.ATest" tests="10" errors="0" skipped="0" failures="10">${cases}</testsuite>`)
+  const t = new Date(Date.now() + 60 * 1000)
+  fs.utimesSync(f, t, t)
+  fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n')
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', "for(let i=0;i<40;i++)console.log('[ERROR] riga '+i);process.exit(1)")
+  assert.equal(r.out.cause, 'test')
+  assert.equal(r.out.errorLines.length, 25)
+  assert.equal(r.out.report.details.length, 30)
+  assert.equal(r.out.report.details[0], 'com.x.ATest#t0: m0')
+  assert.equal(r.out.report.details[9], 'com.x.ATest#t9: m9')
+  assert.equal(r.out.report.details[10], '[ERROR] riga 0')
+  assert.equal(r.out.report.details[29], '[ERROR] riga 19')
+})
+
+test('casi falliti: cause test, report con details', () => {
+  const { dir, write } = repo()
+  write('com.x.ATest', { failures: 1 })
+  const r = run('--worktree', dir, '--tests', 'ATest')
+  assert.equal(r.out.cause, 'test')
+  assert.equal(r.out.compileError, false)
+  assert.equal(r.out.report.failures, 1)
+  assert.deepEqual(r.out.report.details, ['com.x.ATest#bad: expected: <1> but was: <2>'])
+  assert.equal(r.out.failed[0].case, 'com.x.ATest#bad')
+})
+
+test('exit 0 con un report mancante: missing-report', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', '0')
+  assert.equal(r.code, 1)
+  assert.equal(r.out.cause, 'missing-report')
+})
+
+test('verde: cause null e report senza cause né log col riuso', () => {
+  const { dir, write } = repo()
+  write('com.x.ATest')
+  const r = run('--worktree', dir, '--tests', 'ATest')
+  assert.equal(r.code, 0)
+  assert.equal(r.out.cause, null)
+  assert.equal('cause' in r.out.report, false)
+  assert.equal('log' in r.out.report, false)
+  assert.equal(r.out.report.passed, true)
+  assert.equal(r.out.report.source, 'reports')
+})
+
+test('senza comando e report non riusabili: unknown, source none', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest')
+  assert.equal(r.out.cause, 'unknown')
+  assert.equal(r.out.source, 'none')
+  assert.equal(r.out.report.source, 'none')
+})
+
+test('--log in una cartella nuova: file esatto, senza suffissi', () => {
+  const { dir } = repo()
+  const log = path.join(dir, 'nuova', 'sotto', 'verifica-g1-1.log')
+  const r = run('--worktree', dir, '--tests', 'ATest', '--log', log, '--', 'node', '-e', 'console.log("ciao"); process.exit(1)')
+  assert.equal(r.out.log, log)
+  assert.equal(r.out.report.log, log)
+  assert.ok(fs.readFileSync(log, 'utf8').includes('ciao'))
+  assert.deepEqual(fs.readdirSync(path.dirname(log)), ['verifica-g1-1.log'])
+})
+
+test('chiavi di report incluse nelle proprietà di TEST_SCHEMA di servizio.js', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'servizio.js'), 'utf8')
+  const start = src.indexOf('const TEST_SCHEMA = ') + 'const TEST_SCHEMA = '.length
+  let depth = 0
+  let end = start
+  for (let i = src.indexOf('{', start); i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}' && --depth === 0) { end = i + 1; break }
+  }
+  const schema = new Function('return ' + src.slice(start, end))()
+  const { dir } = repo()
+  const reports = [
+    run('--worktree', dir, '--tests', 'ATest', '--log', path.join(dir, 'l.log'), '--', 'node', '-e', 'process.exit(1)').out.report,
+    run('--worktree', dir, '--tests', 'ATest').out.report,
+  ]
+  for (const rep of reports) {
+    for (const k of Object.keys(rep)) assert.ok(k in schema.properties, `chiave fuori schema: ${k}`)
+    for (const k of schema.required) assert.ok(k in rep, `chiave obbligatoria mancante: ${k}`)
+  }
 })
 
 test('--all: somma tutti i report freschi', () => {

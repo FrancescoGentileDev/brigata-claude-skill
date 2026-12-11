@@ -28,8 +28,13 @@ Strumenti accanto agli script (Node, nessuna dipendenza):
 - `calibrazione.mjs`: dallo storico stima, per stazione, costo fisso, minuti per file e attesa di commis e
   passe, e ne ricava quanti file al massimo per gruppo (budget di 12 minuti di lavoro sui file, `--budget`).
   Dalla contesa delle build ricava anche un tetto suggerito agli agenti che lanciano build insieme.
-  `node calibrazione.mjs [--prompt | --max-parallel]`: con `--prompt` stampa la riga per `args.calibration`
-  del menu, con `--max-parallel` il valore per `args.maxParallel` del servizio (vuoto: nessun tetto).
+  `node calibrazione.mjs --repo <repo> [--prompt | --max-parallel]`: con `--prompt` stampa la riga per
+  `args.calibration` del menu, con `--max-parallel` il valore per `args.maxParallel` del servizio (vuoto:
+  nessun tetto); senza opzioni stampa il JSON completo, la cui chiave `maxFiles` va negli args `maxFiles` di
+  menu e servizio. Passa sempre `--repo`: conta solo lo storico di quel repo e, per default, solo i run con il
+  `flowVersion` più alto. I run salvati prima di `flowVersion` 2 non contano più: misurano un flusso diverso.
+- `comune.mjs`: funzioni condivise dagli strumenti Node (ricerca del run, normalizzazione del percorso del
+  repo); non si lancia da solo.
 - `tests/`: suite della skill (`npm test` o `node --test "tests/*.test.mjs"`). Lanciala dopo ogni modifica a
   script e strumenti: deve restare verde.
 
@@ -124,19 +129,30 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 3. Scrivi all'utente quanti agenti girano su quale modello, poi lancia:
    ```
    Workflow({ scriptPath: "<skillDir>/menu.js",
-     args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage, calibration, size } })
+     args: { task, repo, taskDir, taskName, areas: [{ name, hint }], agents, knowledge, stations, docLanguage, calibration, size,
+             reservedFiles, maxFiles } })
    ```
    `knowledge`: fonti che il communard riassume (default: quelle citate da AGENTS.md/CLAUDE.md);
    `communard: false` lo salta.
-   `calibration`: prima del lancio esegui `node calibrazione.mjs --prompt` dalla cartella della skill; se
+   `calibration`: prima del lancio esegui `node calibrazione.mjs --repo <repo> --prompt` dalla cartella della skill; se
    stampa una riga, passala così com'è: sono i limiti di file per gruppo misurati sui run passati e sostituiscono
    il default di circa 6. Riga vuota (storico insufficiente): ometti l'argomento.
    `size`: taglia della task che stimi tu dall'esplorazione: `piccola` (pochi file, un'area, pattern noto),
    `media` (default), `grande` (molte aree, dominio delicato). Fissa l'effort del sous-chef e la lunghezza
    dei documenti. `scribes: false` fa scrivere i documenti al sous-chef come prima (per confronto).
+   `reservedFiles`: glob dei file riservati del progetto (AGENTS.md); il controllo del piano segnala come errore
+   un file di fondamenta o di gruppo che vi ricade, perché quei file si toccano solo in fase C.
+   `maxFiles`: la chiave `maxFiles` del JSON di `node calibrazione.mjs --repo <repo>` (per stazione più
+   `default`); un gruppo che la supera è un avviso del controllo del piano. Senza storico: ometti l'argomento.
 4. Leggi task.md e walkthrough.md prodotti. Se `clear` è false dopo i giri, riporta i punti aperti
    e fermati: si chiede all'utente.
 5. Presenta il piano: gruppi, file di ciascuno, stazione, tier (meccanico/standard/delicato) e quindi modello.
+   Prima dell'approvazione guarda e riporta all'utente:
+   - `planCheck`: `errors` rimasti dopo le correzioni automatiche (file in due gruppi, file riservati, ecc.)
+     e `warnings` (gruppi oltre `maxFiles`); con errori il piano non va approvato così com'è;
+   - `guesses`: le ipotesi che le lenti della revisione a freddo hanno dovuto fare per dare il via libera;
+     sono punti da confermare con l'utente;
+   - `missingLenses`: lenti che nell'ultimo giro non hanno risposto; la revisione a freddo è incompleta.
    **Fermati e attendi il sì dell'utente.** L'utente può cambiare gruppi, stazioni e tier prima del servizio.
 
 ## 2. Servizio: dopo il sì dell'utente
@@ -147,8 +163,10 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    Workflow({ scriptPath: "<skillDir>/servizio.js",
      args: { repo, taskName, taskDir, baseBranch, taskWorktree, taskBranch, skillDir, maxParallel,
              worktreeRoot, worktreePrefix, plan, verifyGroup, verifyFull, verifyCompile, reportsDir, worktreeSetup, stack, agents,
-             stations, plongeurExtra, knowledge, docLanguage } })
+             stations, plongeurExtra, knowledge, docLanguage, contextMd, reservedFiles, maxFiles } })
    ```
+   `contextMd`: il `contextMd` restituito dal menu (il contesto del communard), che ogni agente legge per
+   primo. `reservedFiles` e `maxFiles`: gli stessi passati al menu; il servizio ricontrolla il piano approvato.
    `verifyGroup` può contenere `{tests}`, sostituito con i test del gruppo separati da `testSeparator`
    (default `,` per Maven `-Dtest`; `' '` per `node --test` o pytest).
    `reportsDir`: cartella dei report XML relativa al worktree, se non è `target/surefire-reports` (es. un progetto
@@ -160,7 +178,7 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    `maxParallel` (facoltativo, default nessun tetto): quanti agenti che lanciano build (stazioni, commis dei
    test, tournant) girano insieme; le passe non contano. Le build sulla stessa macchina si contendono la CPU
    (e `~/.m2` o la cache condivisa se qualcuno fa install). Prima del servizio esegui
-   `node calibrazione.mjs --max-parallel` dalla cartella della skill e riporta all'utente il numero stampato
+   `node calibrazione.mjs --repo <repo> --max-parallel` dalla cartella della skill e riporta all'utente il numero stampato
    come "build contemporanee oltre le quali lo storico le vede rallentare". Il tetto conta agenti, non build:
    una stazione tiene il posto anche mentre scrive codice, quindi lo stesso numero applicato agli agenti è più
    stretto di quanto i dati dicano. Passa `maxParallel` solo se l'utente lo chiede.
@@ -175,6 +193,17 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    - esegui `node analisi-run.mjs <runId> --save` dalla cartella della skill: mostra dove è andato il tempo e
      aggiunge il run allo storico (`~/.claude/brigata-storico/runs.jsonl`, fuori dal repo della skill) da cui
      `calibrazione.mjs` ricava i limiti dei prossimi menu; riporta all'utente le fasi e il gruppo più lento;
+   - `groups[].outOfGroup`: finding della review di gruppo su file fuori dal gruppo; non li corregge la
+     stazione ma vanno al sous-chef di integrazione come richieste sui file riservati. `groups[].reviews`:
+     tutte le review del gruppo, non solo l'ultima;
+   - `preexistingIssues`: finding seri della passe finale già presenti sul branch base, che il diff non
+     introduce né peggiora; riportali all'utente a parte, non sono lavoro di questa task;
+   - test con `cause: 'infra'` (rete, disco, processo interrotto: un problema di ambiente, non di codice):
+     nessun retry e nessun tournant, il gruppo resta rosso (o la suite resta non verde). Sistema l'ambiente e
+     rilancia il servizio;
+   - `integration.reservedOutcomes` (esito di ogni richiesta sui file riservati: applicata, modificata,
+     rifiutata o rinviata) e `integration.deviations` (ogni scostamento dal piano): riporta all'utente le
+     richieste rifiutate o rinviate e gli scostamenti;
    - gruppi non servibili (`notIntegrated`, stato `bloccato`/`rosso`/`da-rivedere`, anche dopo il tournant):
      riportali all'utente con i dubbi, i fallimenti e il report del tournant, non correggerli in silenzio;
    - `integration.compilePassed` falso o `suite.passed` falso: riportalo all'utente con i fallimenti;
@@ -190,7 +219,8 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
      dall'utente in un solo giro, fa commit e lancia `verifica-report --all` con `verifyFull`. Parte solo
      con il sì dell'utente, che può anche tenerli come punti aperti o lasciarli;
    - leggi `conoscenza-bozze.md` del garde manger: verifica ogni bozza sul codice, poi scrivi la conoscenza
-     secondo le regole del progetto (le bozze non sono verità);
+     secondo le regole del progetto (le bozze non sono verità). Dopo una ripresa le bozze del run precedente
+     stanno in `conoscenza-bozze.prev.md`: confrontale con le nuove prima di scartarle;
    - spunta task.md, accorpa i commit intermedi e fai commit e push secondo le regole del progetto;
    - controlla `cleanup` del plongeur: worktree e branch che ha lasciato sono dei gruppi non integrati
      o hanno modifiche non committate. Rimuovili tu solo dopo averli riportati all'utente.
@@ -219,3 +249,8 @@ Il collo di bottiglia è la build. Per questo:
 
 Se un workflow si interrompe, rilancialo con `Workflow({ scriptPath, resumeFromRunId })`: gli agenti già
 conclusi tornano dalla cache.
+
+La ripresa vale solo con lo stesso `FLOW_VERSION` (lo restituiscono menu e servizio come `flowVersion`) e con
+lo script invariato: se lo script è cambiato nel frattempo, lancia un run nuovo. Una ripresa del servizio
+rilancia la fase A: il boucher trova il commit delle fondamenta già presente nel worktree della task e lo
+riusa, senza rifarlo.

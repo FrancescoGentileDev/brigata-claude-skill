@@ -5,8 +5,11 @@
 // per-file work so that groups stay balanced.
 //
 // Usage:
-//   node calibrazione.mjs [--storico <file>] [--budget <minutes> | --target <minutes>] [--prompt]
+//   node calibrazione.mjs [--storico <file>] [--repo <path>] [--flow <n>] [--budget <minutes> | --target <minutes>] [--prompt]
 //   --storico  history file; default $BRIGATA_STORICO or ~/.claude/brigata-storico/runs.jsonl
+//   --repo     only runs of this repo (compared with normRepo); records without repo never match
+//   --flow     only runs with this flowVersion (a record without the field counts as 1); with --repo the
+//              default is the highest flowVersion among that repo's records; without --repo it filters only if given
 //   --budget   minutes of per-file work allowed per group on top of the floor, default 12
 //   --target   alternative: wanted total chain duration per group; budget = target - floor
 //   --prompt   print only the line for menu.js args.calibration (empty if data is insufficient)
@@ -15,19 +18,35 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { normRepo } from './comune.mjs'
 
 const argv = process.argv.slice(2)
 const opt = (n) => { const i = argv.indexOf(n); return i >= 0 ? argv[i + 1] : undefined }
 const file = opt('--storico') || process.env.BRIGATA_STORICO || path.join(os.homedir(), '.claude', 'brigata-storico', 'runs.jsonl')
 const target = opt('--target') !== undefined ? Number(opt('--target')) : null
 const budget = Number(opt('--budget') || 12)
+const repoArg = opt('--repo')
+const flowArg = opt('--flow')
+if ((argv.includes('--repo') && !repoArg) || (flowArg !== undefined && !(Number(flowArg) >= 1))) { console.error('--repo: percorso; --flow: intero >= 1'); process.exit(2) }
 if ((target !== null && !(target > 0)) || !(budget > 0)) { console.error('--budget e --target: minuti > 0'); process.exit(2) }
 
 const MIN_SAMPLES = 3 // fewer groups than this for a station: use the pool of all stations
 const DEFAULT_MAX_FILES = 6
-const runs = fs.existsSync(file)
+const allRuns = fs.existsSync(file)
   ? fs.readFileSync(file, 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l))
   : []
+
+// Filters: --repo keeps only that repo's records (never the ones without repo); the flowVersion filter
+// applies with --flow, or by default with --repo (the highest flowVersion of that repo). Never other repos' data.
+const notes = []
+const repoKey = repoArg ? normRepo(repoArg) : null
+const flowOf = (r) => r.flowVersion ?? 1
+let runs = repoKey ? allRuns.filter((r) => r.repo && normRepo(r.repo) === repoKey) : allRuns
+let flow = flowArg !== undefined ? Number(flowArg) : null
+if (repoKey && flow === null && runs.length) flow = Math.max(...runs.map(flowOf))
+if (flow !== null) runs = runs.filter((r) => flowOf(r) === flow)
+if (repoKey && !runs.length) notes.push(`nessun run nello storico per il repo ${repoKey}${flow !== null ? ` con flowVersion ${flow}` : ''}`)
+if (!repoKey) notes.push('repo mescolati: usa --repo')
 
 const median = (xs) => {
   if (!xs.length) return null
@@ -78,11 +97,13 @@ const maxFiles = (s) => {
 
 const pool = stats(samples)
 const enough = pool.groups >= MIN_SAMPLES
+// Not enough data: the default, never a fit on one or two groups.
+const poolMax = enough ? maxFiles(pool) : DEFAULT_MAX_FILES
 const stations = {}
 for (const st of [...new Set(samples.map((g) => g.station))].sort()) {
   const s = stats(samples.filter((g) => g.station === st))
   const own = s.groups >= MIN_SAMPLES
-  stations[st] = { ...s, source: own ? 'station' : 'pool', maxFiles: maxFiles(own ? s : pool) }
+  stations[st] = { ...s, source: own ? 'station' : 'pool', maxFiles: own ? maxFiles(s) : poolMax }
 }
 const slowest = [...samples].sort((a, b) => b.chainMinutes - a.chainMinutes).slice(0, 3)
   .map((g) => ({ id: g.id, station: g.station, files: g.files, chainMinutes: g.chainMinutes }))
@@ -124,7 +145,7 @@ const maxParallel = (() => {
 const prompt = enough
   ? [
     `Calibration from ${runs.length} past run(s), ${pool.groups} groups. The slowest group gates the line: keep groups balanced.`,
-    `Max files per group, tests included: ${Object.entries(stations).map(([k, v]) => `${k} ${v.maxFiles}`).join(', ')}; other stations ${maxFiles(pool)}.`,
+    `Max files per group, tests included: ${Object.entries(stations).map(([k, v]) => `${k} ${v.maxFiles}`).join(', ')}; other stations ${poolMax}.`,
     `Past fit: group chain ~ ${r1(pool.fixedMinutes + pool.overheadMinutes)} min floor + ${pool.minutesPerFile} min per file.`,
     `Slowest past groups: ${slowest.map((g) => `${g.station} ${g.files} files ${g.chainMinutes} min`).join('; ')}.`,
     'These limits replace the ~6-file default.',
@@ -139,15 +160,20 @@ if (argv.includes('--prompt')) {
   process.stdout.write(prompt ? `${prompt}\n` : '')
   process.exit(0)
 }
+if (!enough) notes.unshift(`dati insufficienti (${pool.groups} gruppi, servono ${MIN_SAMPLES}): resta il default di ${DEFAULT_MAX_FILES} file`)
 console.log(JSON.stringify({
   storico: file,
+  repo: repoKey,
+  flow,
   runs: runs.length,
   budget: target !== null ? null : budget,
   target,
   enough,
-  note: enough ? null : `dati insufficienti (${pool.groups} gruppi, servono ${MIN_SAMPLES}): resta il default di ${DEFAULT_MAX_FILES} file`,
-  pool: { ...pool, maxFiles: maxFiles(pool) },
+  note: notes.length ? notes.join('; ') : null,
+  pool: { ...pool, maxFiles: poolMax },
   stations,
+  // Arg maxFiles of menu and servizio: per station, plus the default for the others.
+  maxFiles: { ...Object.fromEntries(Object.entries(stations).map(([k, v]) => [k, v.maxFiles])), default: poolMax },
   slowest,
   buildMinutesByConcurrency: buildMinutes,
   maxParallel,
