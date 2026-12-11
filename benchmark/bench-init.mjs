@@ -28,6 +28,8 @@ function parseArgs(argv) {
   }
   if (!o.task) throw new UsageError('opzione mancante: --task')
   if (!o.out) throw new UsageError('opzione mancante: --out')
+  // Il nome finisce in un percorso e in un branch (bench-<nome>): niente separatori, '..' o caratteri non validi per git.
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(o.task)) throw new UsageError(`nome task non valido: ${o.task}`)
   if (o.delay !== undefined && !/^\d+$/.test(o.delay)) throw new UsageError(`delay non valido: ${o.delay}`)
   return {
     task: o.task,
@@ -43,14 +45,15 @@ const git = (cwd, args, opts = {}) => execFileSync('git', args, { cwd, stdio: ['
 // Elementi che non entrano mai nel repo del run: la task e le sue trappole non devono essere leggibili dagli agenti.
 const NEVER_COPIED = new Set(['task.md', 'traps.json', 'golden'])
 
-// Solo "not a git repository" vuol dire fixture fuori da git. Ogni altro errore (git assente, safe.directory,
-// repo rotto) si propaga: ripiegare sulla copia dell'intera cartella copierebbe file non tracciati senza avvisare.
+// Solo "not a git repository (or any of the parent directories)" vuol dire fixture fuori da git. Ogni altro errore
+// (git assente, safe.directory, repo rotto, file .git che punta a una cartella mancante: lì git scrive
+// "not a git repository: <percorso>" senza la parte tra parentesi) si propaga: ripiegare sulla copia dell'intera cartella copierebbe file non tracciati senza avvisare.
 // LC_ALL e LANGUAGE a C rendono il messaggio di git indipendente dalla lingua del sistema.
 function isGitWorkTree(dir) {
   try {
     return git(dir, ['rev-parse', '--is-inside-work-tree'], { env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }).trim() === 'true'
   } catch (e) {
-    if (/not a git repository/.test(String(e.stderr ?? ''))) return false
+    if (/not a git repository \(or any of the parent directories\)/.test(String(e.stderr ?? ''))) return false
     throw e
   }
 }
@@ -98,8 +101,26 @@ function main() {
   if (!fs.existsSync(a.fixture) || !fs.statSync(a.fixture).isDirectory()) throw new Error(`fixture non trovata: ${a.fixture}`)
 
   const traps = loadTraps(taskFolder)
+  if (traps.taskMd === null) throw new Error(`task.md non trovato: ${path.join(taskFolder, 'task.md')}`)
   const layout = benchLayout(out, a.task)
 
+  // Da qui <out> lo crea bench-init: se un passo fallisce si toglie, altrimenti il rilancio dice solo "--out esiste già".
+  try {
+    build(a, traps, layout)
+  } catch (e) {
+    fs.rmSync(out, { recursive: true, force: true, maxRetries: 3 })
+    throw e
+  }
+
+  console.log(`bench creato: ${layout.out}`)
+  console.log('passi successivi (dalla radice del repo della skill):')
+  console.log(`  1. menu: lancia il workflow menu passando gli args di ${layout.menuArgs} inline (bench-score li legge dal run)`)
+  console.log(`  2. preflight: node skill/preflight.mjs --args ${layout.servizioArgs} (dopo aver inserito il piano)`)
+  console.log(`  3. servizio: lancia il workflow servizio passando gli args di ${layout.servizioArgs} inline più il piano`)
+  console.log(`  4. bench-score: node benchmark/bench-score.mjs --bench ${layout.out} --menu <runId> --servizio <runId>`)
+}
+
+function build(a, traps, layout) {
   copyFixture(a.fixture, layout.repo)
 
   // autocrlf va spento prima di ogni add e checkout: la configurazione di sistema di Git per Windows lo accende.
@@ -155,13 +176,6 @@ function main() {
   write(layout.menuArgs, menuArgs)
   write(layout.servizioArgs, servizioArgs)
   write(layout.benchJson, { task: a.task, size: traps.size, delay: a.delay, createdAt: new Date().toISOString() })
-
-  console.log(`bench creato: ${layout.out}`)
-  console.log('passi successivi:')
-  console.log(`  1. menu: lancia il workflow menu con gli args di ${layout.menuArgs}`)
-  console.log(`  2. preflight: node skill/preflight.mjs --args ${layout.servizioArgs} (dopo aver inserito il piano)`)
-  console.log(`  3. servizio: lancia il workflow servizio con gli args di ${layout.servizioArgs} più il piano`)
-  console.log(`  4. bench-score: node benchmark/bench-score.mjs --bench ${layout.out} --menu <runId> --servizio <runId>`)
 }
 
 try {
