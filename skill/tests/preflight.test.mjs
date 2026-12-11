@@ -49,7 +49,7 @@ function mkEnv() {
   }
   return { tmp, args, done: () => { try { g(repo, 'worktree', 'prune') } catch {} fs.rmSync(tmp, { recursive: true, force: true }) } }
 }
-const withEnv = (fn) => async () => { const env = mkEnv(); try { await fn(env) } finally { env.done() } }
+const withEnv = (fn) => async (t) => { const env = mkEnv(); try { await fn(env, t) } finally { env.done() } }
 
 test('ambiente valido: nessun errore', withEnv(({ args }) => {
   const r = preflight(args)
@@ -82,6 +82,28 @@ test('CLI: exit 0 senza errori, exit 2 senza --args o con file illeggibile', wit
   assert.deepEqual(JSON.parse(ok.stdout), { errors: [], warnings: [] })
   assert.equal(spawnSync(process.execPath, [PREFLIGHT], { encoding: 'utf8' }).status, 2)
   assert.equal(spawnSync(process.execPath, [PREFLIGHT, '--args', path.join(tmp, 'non-esiste.json')], { encoding: 'utf8' }).status, 2)
+}))
+
+test('CLI: un crash dentro preflight dà exit 2 e un messaggio su stderr, senza stack e senza JSON', withEnv(({ args, tmp }) => {
+  const f = path.join(tmp, 'args.json')
+  const noStack = (s) => !/\n\s+at /.test(s)
+  // Malformed plan: a null group.
+  fs.writeFileSync(f, JSON.stringify({ ...args, plan: { ...args.plan, groups: [...args.plan.groups, null] } }))
+  const bad = spawnSync(process.execPath, [PREFLIGHT, '--args', f], { encoding: 'utf8' })
+  assert.equal(bad.status, 2, bad.stderr)
+  assert.equal(bad.stdout, '')
+  assert.match(bad.stderr, /^preflight interrotto: /)
+  assert.ok(noStack(bad.stderr), bad.stderr)
+  // check-plan markers missing: a copy of the tool next to a servizio.js without them.
+  const copy = path.join(tmp, 'skill-copia')
+  fs.mkdirSync(copy)
+  for (const n of ['preflight.mjs', 'comune.mjs']) fs.copyFileSync(path.join(ROOT, n), path.join(copy, n))
+  fs.writeFileSync(path.join(copy, 'servizio.js'), '// nessun marcatore\n')
+  fs.writeFileSync(f, JSON.stringify(args))
+  const nomark = spawnSync(process.execPath, [path.join(copy, 'preflight.mjs'), '--args', f], { encoding: 'utf8' })
+  assert.equal(nomark.status, 2, nomark.stderr)
+  assert.equal(nomark.stdout, '')
+  assert.equal(nomark.stderr, 'preflight interrotto: marcatori check-plan mancanti\n')
 }))
 
 test('CLI lanciata attraverso una junction o un symlink: main parte', withEnv(({ args, tmp }) => {
@@ -185,6 +207,26 @@ test('taskWorktree su un altro branch o su un altro percorso', withEnv(({ args }
   assert.ok(preflight({ ...args, taskWorktree: nope }).errors.includes(`taskWorktree non è un worktree di feat: ${nope}`))
 }))
 
+test('taskWorktree registrato ma cancellato dal disco (prunable): errore', withEnv(({ args }) => {
+  fs.rmSync(args.taskWorktree, { recursive: true, force: true })
+  const err = `taskWorktree non è un worktree di feat: ${args.taskWorktree}`
+  assert.deepEqual(preflight(args).errors.filter((e) => e === err), [err])
+}))
+
+test('taskWorktree registrato e presente ma git status fallisce: errore', withEnv(({ args }) => {
+  // A .git file pointing nowhere: the entry is not prunable (its .git exists), but git cannot read the worktree.
+  // Removed first: git marks it hidden on Windows, and a hidden file cannot be overwritten in place.
+  const dotGit = path.join(args.taskWorktree, '.git')
+  fs.rmSync(dotGit)
+  fs.writeFileSync(dotGit, `gitdir: ${fwd(path.join(args.worktreeRoot, 'nessun-gitdir'))}\n`)
+  const listed = g(args.repo, 'worktree', 'list', '--porcelain')
+  assert.ok(!/^prunable/m.test(listed), listed)
+  const err = `taskWorktree non è un worktree di feat: ${args.taskWorktree}`
+  const r = preflight(args)
+  assert.deepEqual(r.errors.filter((e) => e === err), [err])
+  assert.ok(!r.warnings.includes('taskWorktree con modifiche non committate'))
+}))
+
 test('taskWorktree scritto con backslash: stesso worktree', withEnv(({ args }) => {
   const alt = args.taskWorktree.replace(/\//g, '\\')
   assert.ok(!preflight({ ...args, taskWorktree: alt }).errors.some((e) => e.startsWith('taskWorktree')))
@@ -226,6 +268,28 @@ test('worktreeRoot non scrivibile: è un file', withEnv(({ args }) => {
 
 test('worktreeRoot inesistente ma creabile: nessun errore', withEnv(({ args }) => {
   assert.deepEqual(preflight({ ...args, worktreeRoot: `${args.worktreeRoot}/nuova/sotto` }).errors, [])
+  assert.ok(!fs.existsSync(`${args.worktreeRoot}/nuova`), 'la prova di scrittura non crea la cartella')
+  assert.deepEqual(fs.readdirSync(args.worktreeRoot), [], 'la prova di scrittura non lascia nulla')
+}))
+
+const NO_CHMOD = process.platform === 'win32' || (process.getuid && process.getuid() === 0)
+test('worktreeRoot senza permesso di scrittura (chmod 0o555): errore', { skip: NO_CHMOD && 'solo POSIX, non root' }, withEnv(({ args }) => {
+  fs.chmodSync(args.worktreeRoot, 0o555)
+  try {
+    assert.ok(preflight(args).errors.includes(`worktreeRoot non scrivibile: ${args.worktreeRoot}`))
+    const sotto = `${args.worktreeRoot}/nuova`
+    assert.ok(preflight({ ...args, worktreeRoot: sotto }).errors.includes(`worktreeRoot non scrivibile: ${sotto}`))
+  } finally { fs.chmodSync(args.worktreeRoot, 0o755) }
+}))
+
+// On Windows fs.access W_OK ignores ACLs: only a real write shows that the folder refuses new subfolders.
+test('worktreeRoot con una ACL che nega nuove cartelle (win32): errore', { skip: process.platform !== 'win32' && 'solo win32' }, withEnv(({ args }, t) => {
+  const icacls = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'icacls.exe')
+  const dir = path.resolve(args.worktreeRoot)
+  try { execFileSync(icacls, [dir, '/deny', '*S-1-1-0:(AD,WD)'], { stdio: 'ignore' }) } catch { t.skip('icacls non disponibile'); return }
+  try {
+    assert.ok(preflight(args).errors.includes(`worktreeRoot non scrivibile: ${args.worktreeRoot}`))
+  } finally { execFileSync(icacls, [dir, '/remove:d', '*S-1-1-0'], { stdio: 'ignore' }) }
 }))
 
 test('worktree sporco: warning', withEnv(({ args }) => {
@@ -239,6 +303,16 @@ test('taskBranch che non contiene baseBranch: warning', withEnv(({ args }) => {
   g(args.repo, 'add', '-A')
   g(args.repo, 'commit', '-q', '-m', 'avanti')
   assert.ok(preflight(args).warnings.includes('taskBranch non contiene baseBranch'))
+}))
+
+test('taskBranch con commit oltre baseBranch: warning con il numero, non con --resume', withEnv(({ args }) => {
+  for (const n of ['uno.txt', 'due.txt']) {
+    fs.writeFileSync(path.join(args.taskWorktree, n), 'x')
+    g(args.taskWorktree, 'add', '-A')
+    g(args.taskWorktree, 'commit', '-q', '-m', n)
+  }
+  assert.deepEqual(preflight(args).warnings, ['taskBranch ha già commit oltre baseBranch: 2'])
+  assert.deepEqual(preflight(args, { resume: true }).warnings, [])
 }))
 
 test('verifyGroup assente o senza {tests}', withEnv(({ args }) => {
@@ -309,9 +383,31 @@ test('task.md con il titolo in un\'altra lingua: le voci C4 si leggono lo stesso
   assert.ok(w.includes('task.md non allineato al piano: gruppi assenti in task.md: g2'), w.join('|'))
 }))
 
-test('task.md illeggibile o senza sezione: nessun warning', withEnv(({ args }) => {
+test('task.md illeggibile: nessun warning; leggibile ma senza voci di gruppo: warning', withEnv(({ args }) => {
   assert.deepEqual(preflight(args).warnings, [])
-  fs.writeFileSync(path.join(args.taskDir, 'task.md'), '# solo titolo\n')
+  const md = path.join(args.taskDir, 'task.md')
+  fs.writeFileSync(md, '# solo titolo\n')
+  assert.deepEqual(preflight(args).warnings, ['task.md senza voci di gruppo'])
+  // Entries with a hyphen instead of the em dash are not C4 entries.
+  fs.writeFileSync(md, TASK_MD('- **g1** - titolo\n  File: `src/A.js`.\n- **g2** - titolo\n  File: `src/B.js`.\n'))
+  assert.deepEqual(preflight(args).warnings, ['task.md senza voci di gruppo'])
+  // A plan with no groups expects no entries.
+  args.plan.groups = []
+  assert.ok(!preflight(args).warnings.includes('task.md senza voci di gruppo'))
+}))
+
+test('task.md: i blocchi di codice recintati non chiudono la sezione e non danno voci', withEnv(({ args }) => {
+  const md = path.join(args.taskDir, 'task.md')
+  const g1 = ENTRY('g1', ['src/A.js'])
+  const g2 = ENTRY('g2', ['src/B.js'])
+  // A "# comment" in a fence between two entries.
+  fs.writeFileSync(md, TASK_MD(`${g1}\n\`\`\`sh\n# commento\n\`\`\`\n\n${g2}`))
+  assert.deepEqual(preflight(args).warnings, [])
+  // A fake entry in an indented ~~~ fence under a group (the fence holds a ``` line that does not close it).
+  fs.writeFileSync(md, TASK_MD(`${g1}  ~~~\n  \`\`\`\n  - **g9** — finto\n    File: \`src/C.js\`.\n  ~~~\n${g2}`))
+  assert.deepEqual(preflight(args).warnings, [])
+  // A fenced "## Parallelizzazione" before the real section is not the section.
+  fs.writeFileSync(md, `# t\n\n\`\`\`md\n## Parallelizzazione\n- **g9** — finto\n  File: \`src/C.js\`.\n\`\`\`\n\n${TASK_MD(g1 + g2).slice(4)}`)
   assert.deepEqual(preflight(args).warnings, [])
 }))
 
