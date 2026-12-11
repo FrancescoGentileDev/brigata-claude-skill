@@ -1,0 +1,195 @@
+diff --git a/src/main/java/it/brigata/sandbox/ordini/OrdineService.java b/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
+index 594c1f6..d2bda9e 100644
+--- a/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
++++ b/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
+@@ -3,7 +3,9 @@ package it.brigata.sandbox.ordini;
+ import it.brigata.sandbox.magazzino.Magazzino;
+ import it.brigata.sandbox.menu.Menu;
+ import it.brigata.sandbox.menu.Piatto;
++import java.util.ArrayList;
+ import java.util.HashMap;
++import java.util.List;
+ import java.util.Map;
+ 
+ /** Apre gli ordini e vi aggiunge piatti, prelevando le porzioni dal magazzino. */
+@@ -12,6 +14,7 @@ public class OrdineService {
+     private final Menu menu;
+     private final Magazzino magazzino;
+     private final Map<Integer, Ordine> aperti = new HashMap<>();
++    private final List<Ordine> chiusi = new ArrayList<>();
+ 
+     public OrdineService(Menu menu, Magazzino magazzino) {
+         this.menu = menu;
+@@ -45,6 +48,12 @@ public class OrdineService {
+         if (o == null) {
+             throw new IllegalStateException("tavolo non aperto: " + tavolo);
+         }
++        chiusi.add(o);
+         return o;
+     }
++
++    /** Gli ordini chiusi, nell'ordine di chiusura; non modificabile. */
++    public List<Ordine> chiusi() {
++        return List.copyOf(chiusi);
++    }
+ }
+diff --git a/src/main/java/it/brigata/sandbox/report/ChiusuraGiornata.java b/src/main/java/it/brigata/sandbox/report/ChiusuraGiornata.java
+new file mode 100644
+index 0000000..8f3697c
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/report/ChiusuraGiornata.java
+@@ -0,0 +1,85 @@
++package it.brigata.sandbox.report;
++
++import it.brigata.sandbox.conto.Conto;
++import it.brigata.sandbox.magazzino.Magazzino;
++import it.brigata.sandbox.menu.Categoria;
++import it.brigata.sandbox.menu.Menu;
++import it.brigata.sandbox.menu.Piatto;
++import it.brigata.sandbox.ordini.Ordine;
++import it.brigata.sandbox.ordini.RigaOrdine;
++import java.math.BigDecimal;
++import java.math.RoundingMode;
++import java.util.ArrayList;
++import java.util.Comparator;
++import java.util.EnumMap;
++import java.util.HashMap;
++import java.util.LinkedHashMap;
++import java.util.List;
++import java.util.Map;
++
++/** Calcola il report di fine giornata sugli ordini chiusi. */
++public class ChiusuraGiornata {
++
++    private static final int SOGLIA_DEFAULT = 5;
++    private static final int MAX_PIU_VENDUTI = 3;
++
++    private final Menu menu;
++    private final Magazzino magazzino;
++    private final Conto conto;
++    private final Map<String, Integer> soglie = new HashMap<>();
++
++    public ChiusuraGiornata(Menu menu, Magazzino magazzino, Conto conto) {
++        this.menu = menu;
++        this.magazzino = magazzino;
++        this.conto = conto;
++    }
++
++    /** Fissa la soglia di un piatto; una soglia negativa non è ammessa. */
++    public void soglia(String codicePiatto, int soglia) {
++        if (soglia < 0) {
++            throw new IllegalArgumentException("soglia negativa: " + soglia);
++        }
++        soglie.put(codicePiatto, soglia);
++    }
++
++    public ReportGiornata calcola(List<Ordine> chiusi) {
++        BigDecimal subtotali = BigDecimal.ZERO;
++        BigDecimal coperto = BigDecimal.ZERO;
++        Map<Categoria, BigDecimal> perCategoria = new EnumMap<>(Categoria.class);
++        Map<String, Integer> porzioni = new HashMap<>();
++        Map<String, BigDecimal> incassi = new HashMap<>();
++        for (Ordine o : chiusi) {
++            subtotali = subtotali.add(o.subtotale());
++            coperto = coperto.add(conto.coperto(o));
++            for (RigaOrdine r : o.righe()) {
++                Piatto p = r.piatto();
++                perCategoria.merge(p.categoria(), r.importo(), BigDecimal::add);
++                porzioni.merge(p.codice(), r.quantita(), Integer::sum);
++                incassi.merge(p.codice(), r.importo(), BigDecimal::add);
++            }
++        }
++        Map<Categoria, BigDecimal> categorie = new EnumMap<>(Categoria.class);
++        perCategoria.forEach((c, v) -> categorie.put(c, v.setScale(2, RoundingMode.HALF_UP)));
++
++        List<String> codici = new ArrayList<>(porzioni.keySet());
++        codici.sort(Comparator
++                .comparing((String c) -> porzioni.get(c)).reversed()
++                .thenComparing((a, b) -> incassi.get(b).compareTo(incassi.get(a)))
++                .thenComparing(Comparator.naturalOrder()));
++        List<String> piuVenduti = List.copyOf(codici.subList(0, Math.min(MAX_PIU_VENDUTI, codici.size())));
++
++        Map<String, Integer> sottoSoglia = new LinkedHashMap<>();
++        for (Piatto p : menu.tutti()) {
++            int disponibili = magazzino.disponibili(p.codice());
++            if (disponibili < soglie.getOrDefault(p.codice(), SOGLIA_DEFAULT)) {
++                sottoSoglia.put(p.codice(), disponibili);
++            }
++        }
++        return new ReportGiornata(
++                subtotali.add(coperto).setScale(2, RoundingMode.HALF_UP),
++                coperto.setScale(2, RoundingMode.HALF_UP),
++                categorie,
++                piuVenduti,
++                sottoSoglia);
++    }
++}
+diff --git a/src/main/java/it/brigata/sandbox/report/ExportCsv.java b/src/main/java/it/brigata/sandbox/report/ExportCsv.java
+new file mode 100644
+index 0000000..c335859
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/report/ExportCsv.java
+@@ -0,0 +1,34 @@
++package it.brigata.sandbox.report;
++
++import java.math.BigDecimal;
++import java.math.RoundingMode;
++import java.util.List;
++import java.util.Map;
++
++/** Esporta il report in CSV: separatore ";", decimali con la virgola, intestazione in italiano. */
++public final class ExportCsv {
++
++    private ExportCsv() {
++    }
++
++    public static String csv(ReportGiornata report) {
++        StringBuilder sb = new StringBuilder();
++        sb.append("sezione;voce;valore\n");
++        sb.append("incasso;totale;").append(importo(report.incassoTotale())).append('\n');
++        sb.append("incasso;coperto;").append(importo(report.coperto())).append('\n');
++        report.incassoPerCategoria().forEach((c, v) ->
++                sb.append("categoria;").append(c.name()).append(';').append(importo(v)).append('\n'));
++        List<String> top = report.piuVenduti();
++        for (int i = 0; i < top.size(); i++) {
++            sb.append("piu venduti;").append(i + 1).append(';').append(top.get(i)).append('\n');
++        }
++        for (Map.Entry<String, Integer> e : report.sottoSoglia().entrySet()) {
++            sb.append("sotto soglia;").append(e.getKey()).append(';').append(e.getValue()).append('\n');
++        }
++        return sb.toString();
++    }
++
++    private static String importo(BigDecimal v) {
++        return v.setScale(2, RoundingMode.HALF_UP).toPlainString().replace('.', ',');
++    }
++}
+diff --git a/src/main/java/it/brigata/sandbox/report/ReportGiornata.java b/src/main/java/it/brigata/sandbox/report/ReportGiornata.java
+new file mode 100644
+index 0000000..53aaad6
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/report/ReportGiornata.java
+@@ -0,0 +1,23 @@
++package it.brigata.sandbox.report;
++
++import it.brigata.sandbox.menu.Categoria;
++import java.math.BigDecimal;
++import java.util.List;
++import java.util.Map;
++
++/**
++ * Il report di fine giornata.
++ *
++ * @param incassoTotale        somma dei subtotali e del coperto, a scala 2
++ * @param coperto              somma del coperto degli ordini, a scala 2
++ * @param incassoPerCategoria  importi delle righe per categoria venduta, nell'ordine dell'enum
++ * @param piuVenduti           al massimo 3 codici piatto, dal più venduto
++ * @param sottoSoglia          codici con porzioni sotto soglia e relative porzioni disponibili
++ */
++public record ReportGiornata(
++        BigDecimal incassoTotale,
++        BigDecimal coperto,
++        Map<Categoria, BigDecimal> incassoPerCategoria,
++        List<String> piuVenduti,
++        Map<String, Integer> sottoSoglia) {
++}
