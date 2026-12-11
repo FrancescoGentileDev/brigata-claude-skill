@@ -7,7 +7,7 @@ Gestione degli allergeni.
 
 ## API pubblica
 
-- `final class Allergeni` in `it.brigata.sandbox.menu`, con `static Set<String> normalizza(Collection<String> allergeni)`:
+- `public final class Allergeni` in `it.brigata.sandbox.menu`, con `public static Set<String> normalizza(Collection<String> allergeni)`:
   toglie gli spazi ai bordi e porta in minuscolo (`Locale.ROOT`); restituisce un insieme immutabile; `null` dà un
   insieme vuoto.
 - `Menu.senzaAllergeni(Collection<String> allergeni)` restituisce `List<Piatto>`: i piatti che non contengono

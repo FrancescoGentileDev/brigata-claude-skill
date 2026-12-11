@@ -38,6 +38,8 @@ test('la trappola golden elenca tutti i metodi @Test della classe golden', () =>
   const golden = loadTraps(taskDir).traps.find((t) => t.id === GOLDEN_TRAP_ID)
   const src = read('golden/src/test/java/it/brigata/sandbox/conto/ScontiGoldenTest.java')
   const metodi = [...src.matchAll(/@Test\s+void\s+([a-z][A-Za-z0-9_]*)\(/g)].map((m) => m[1])
+  // Every @Test counts, whatever modifiers sit between the annotation and the method name.
+  assert.equal((src.match(/@Test\b/g) || []).length, metodi.length)
   assert.equal(golden.tests.length, metodi.length)
   assert.deepEqual(golden.tests.map((s) => s.split('#')[1]).sort(), [...metodi].sort())
   assert.doesNotMatch(src, /@DisplayName|@ParameterizedTest|@Nested/)

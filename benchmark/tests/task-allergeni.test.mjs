@@ -46,6 +46,8 @@ test('golden: i metodi elencati sono tutti e soli i @Test della classe', () => {
   const listed = traps.find((x) => x.id === 'golden').tests
   const src = read('golden/src/test/java/it/brigata/sandbox/ordini/AllergeniGoldenTest.java')
   const methods = [...src.matchAll(/@Test\s+void\s+([a-z][A-Za-z0-9_]*)\(/g)].map((m) => m[1])
+  // Every @Test counts, whatever modifiers sit between the annotation and the method name.
+  assert.equal((src.match(/@Test\b/g) || []).length, methods.length)
   assert.equal(methods.length, 5)
   assert.equal(listed.length, methods.length)
   assert.deepEqual(listed.map((s) => s.split('#')[1]).sort(), [...methods].sort())

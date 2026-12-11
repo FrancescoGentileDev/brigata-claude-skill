@@ -29,7 +29,7 @@ test('CLAUDE.md e README.md: la vecchia cartella di prova compare solo come pack
   for (const [n, t] of [['CLAUDE.md', claude], ['README.md', readme]]) {
     // Regex e non stringa letterale: il grep di controllo sul repo non deve trovare il vecchio percorso qui.
     assert.doesNotMatch(t.replaceAll('it/brigata/sandbox/', ''), /sandbox\//, n)
-    assert.doesNotMatch(t, /benchmark|trappol|golden/i, n)
+    assert.doesNotMatch(t, /benchmark|trappol|golden|brigata-claude-skill|\bskill\b/i, n)
   }
 })
 
@@ -44,4 +44,8 @@ test('LentezzaTest legge brigata.delay e BRIGATA_BENCH_DELAY', () => {
   assert.ok(j.includes('"brigata.delay"') && j.includes('"BRIGATA_BENCH_DELAY"'))
   assert.ok(j.indexOf('"brigata.delay"') < j.indexOf('"BRIGATA_BENCH_DELAY"'))
   assert.match(j, /Thread\.sleep/)
+  // Non-integer value: fail naming both the source and the value; no source set: return (delay 0).
+  assert.match(j, /catch \(NumberFormatException/)
+  assert.match(j, /fail\([^;]*sorgente[^;]*valore/)
+  assert.match(j, /valore == null\) \{\s*return;/)
 })
