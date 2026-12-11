@@ -223,9 +223,12 @@ if (!out.passed) {
   const hasFailed = out.totals.failures > 0 || out.totals.errors > 0
   // Exit non zero conta solo con un run: col riuso dei report o senza comando l'exit code è null e non dice nulla.
   const nonZero = out.source === 'run' && out.exitCode !== 0
-  // Precedenza fissa: infra, compile, test, missing-report, unknown. Con un run, exit code null (segnale o
-  // spawn fallito) è sempre infra, qualunque cosa ci sia nell'output.
-  if (nonZero && (out.exitCode === null || INFRA.test(outputText))) out.cause = 'infra'
+  // Precedenza: exit code null (segnale o spawn fallito) è sempre infra. Con exit code non zero e casi
+  // falliti nei report la causa è 'test': un messaggio di test che contiene "ENOENT" o "Connection refused"
+  // non è un problema d'ambiente. Poi infra, compile, test, missing-report, unknown.
+  if (nonZero && out.exitCode === null) out.cause = 'infra'
+  else if (nonZero && hasFailed) out.cause = COMPILE.test(outputText) ? 'compile' : 'test'
+  else if (nonZero && INFRA.test(outputText)) out.cause = 'infra'
   else if (nonZero && COMPILE.test(outputText)) out.cause = 'compile'
   else if (hasFailed) out.cause = 'test'
   else if (!nonZero && (out.missing.length || out.stale.length || (!all && tests.length && out.reportFiles === 0))) out.cause = 'missing-report'

@@ -195,7 +195,8 @@ if (argv.includes('--save')) {
   const record = {
     runId,
     repo: normRepo(run.args && run.args.repo),
-    flowVersion: (run.result && run.result.flowVersion) ?? 1,
+    // Run with a result: its flowVersion, 1 for an old record without the field. Run without result (threw): null.
+    flowVersion: run.result ? (run.result.flowVersion ?? 1) : null,
     workflow: totals.workflow,
     task: (run.args && run.args.taskName) || null,
     date: run.timestamp || null,

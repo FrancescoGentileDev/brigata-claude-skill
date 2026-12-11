@@ -26,7 +26,8 @@ export function findRunJson(id, root = DEFAULT_ROOT) {
 export function loadRun(id, root = DEFAULT_ROOT) {
   const file = findRunJson(id, root)
   if (!file) throw new Error(`run non trovato: ${id}`)
-  const run = JSON.parse(fs.readFileSync(file, 'utf8'))
+  let run
+  try { run = JSON.parse(fs.readFileSync(file, 'utf8')) } catch (e) { throw new Error(`run non leggibile: ${file}: ${e.message}`) }
   const runId = (run && run.runId) || path.basename(file, '.json')
   const agentsDir = path.join(path.dirname(path.dirname(file)), 'subagents', 'workflows', runId)
   return { file, run, runId, agentsDir }
