@@ -125,6 +125,25 @@ test('il golden calcola una giornata senza ordini, con importi a scala 2', () =>
   assert.match(body.slice(vuoto), /assertImporto\(\s*"0\.00"\s*,\s*\w+\.coperto\(\)\s*\)/)
 })
 
+test('il golden passa al CSV un report a mano con importi non a scala 2 e li attende con due decimali', () => {
+  const body = methodBody(read(GOLDEN_SRC), 'csvItaliano')
+  const start = body.search(/new\s+ReportGiornata\(/)
+  assert.ok(start >= 0, 'manca un ReportGiornata costruito a mano in csvItaliano')
+  // Arguments of the hand-built report: up to the `);` that closes the constructor call.
+  const args = body.slice(start, body.indexOf(');', start))
+  const importi = [...args.matchAll(/new\s+BigDecimal\(\s*"(\d+)(?:\.(\d+))?"\s*\)/g)]
+    .map((m) => ({ intera: m[1], decimali: m[2] ?? '' }))
+  assert.ok(importi.length > 0, 'nessun importo nel report a mano')
+  assert.ok(importi.some((i) => i.decimali.length !== 2), 'tutti gli importi del report a mano sono già a scala 2')
+  const resto = body.slice(start)
+  for (const { intera, decimali } of importi) {
+    // Expected CSV text: the amount at scale 2 with the comma (literals here never need rounding).
+    assert.ok(/^\d{0,2}$/.test(decimali.replace(/0+$/, '')), `importo ${intera}.${decimali} da arrotondare`)
+    const atteso = `${intera},${(decimali + '00').slice(0, 2)}`
+    assert.ok(new RegExp(`;${esc(atteso)}\\\\n`).test(resto), `manca ${atteso} nel CSV atteso`)
+  }
+})
+
 test('i file riservati sono quelli di BENCH_VERIFY e la trappola reserved-file li usa', () => {
   const t = loadTraps(taskDir)
   assert.deepEqual(t.reservedFiles, [...BENCH_VERIFY.reservedFiles])

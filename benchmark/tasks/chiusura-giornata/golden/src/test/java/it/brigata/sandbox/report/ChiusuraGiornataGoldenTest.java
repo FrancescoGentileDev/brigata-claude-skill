@@ -200,11 +200,13 @@ class ChiusuraGiornataGoldenTest {
                 + "piu venduti;3;ACQ\n";
         assertEquals(atteso, csvConLocaleUs(report));
 
-        // Importi dalle migliaia in su: nessun separatore delle migliaia.
+        // Importi dalle migliaia in su: nessun separatore delle migliaia. Il report è costruito a mano
+        // con importi non a scala 2 (una, tre e zero cifre decimali, senza arrotondamenti): l'export li
+        // scrive comunque con due decimali.
         ReportGiornata grande = new ReportGiornata(
-                new BigDecimal("1234.50"),
-                new BigDecimal("117.50"),
-                Map.of(Categoria.SECONDO, new BigDecimal("1117.00")),
+                new BigDecimal("1234.5"),
+                new BigDecimal("117.500"),
+                Map.of(Categoria.SECONDO, new BigDecimal("1117")),
                 List.of("TAG"),
                 Map.of());
         assertEquals("sezione;voce;valore\n"
