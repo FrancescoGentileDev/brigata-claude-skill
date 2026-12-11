@@ -207,7 +207,9 @@ if (!result) {
 
 Object.assign(out, result)
 out.failed = out.failed.slice(0, 30)
-out.passed = (out.exitCode === null || out.exitCode === 0)
+// Exit code null vale come successo solo senza run (riuso dei report): con un run vuol dire segnale,
+// spawn fallito o ENOBUFS, cioè un comando che non è arrivato in fondo.
+out.passed = (out.exitCode === 0 || (out.exitCode === null && out.source !== 'run'))
   && out.totals.failures === 0 && out.totals.errors === 0
   && !out.missing.length && !out.stale.length
   && (all || !tests.length || out.reportFiles > 0)

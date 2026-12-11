@@ -37,9 +37,27 @@ const repo = () => {
   return { dir, write }
 }
 
-const run = (...args) => {
-  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' })
+const runEnv = (env, ...args) => {
+  // Su Windows i nomi delle variabili non distinguono maiuscole: si tolgono le varianti prima di sovrascrivere.
+  const over = new Set(Object.keys(env).map((k) => k.toLowerCase()))
+  const base = Object.fromEntries(Object.entries(process.env).filter(([k]) => !over.has(k.toLowerCase())))
+  const r = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8', env: { ...base, ...env } })
   return { code: r.status, out: JSON.parse(r.stdout) }
+}
+const run = (...args) => runEnv({}, ...args)
+
+// Un comando che finisce con exit code null. Su Windows la shell (ComSpec) non esiste e lo spawn fallisce;
+// su POSIX la shell si uccide da sola con SIGKILL.
+const nullExit = process.platform === 'win32'
+  ? { env: { ComSpec: path.join(os.tmpdir(), 'non-esiste-brigata', 'cmd.exe') }, cmd: ['node', '-e', '0'] }
+  : { env: {}, cmd: ['kill', '-9', '$$'] }
+
+// Un report verde con mtime nel futuro: fresco per qualunque run, anche se scritto prima.
+const writeFutureGreen = (dir, cls) => {
+  const f = path.join(dir, 'target', 'surefire-reports', `TEST-${cls}.xml`)
+  fs.writeFileSync(f, report(cls))
+  const t = new Date(Date.now() + 60 * 1000)
+  fs.utimesSync(f, t, t)
 }
 
 test('report freschi e albero pulito: riuso, nessuna build', () => {
@@ -126,6 +144,54 @@ test('infra vince su compile quando compaiono entrambi', () => {
   const { dir } = repo()
   const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("COMPILATION ERROR\\nUnknownHostException"); process.exit(1)')
   assert.equal(r.out.cause, 'infra')
+})
+
+test('exit code null con --all e zero report: infra, non verde', () => {
+  const { dir } = repo()
+  const r = runEnv(nullExit.env, '--worktree', dir, '--all', '--', ...nullExit.cmd)
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, null)
+  assert.equal(r.out.passed, false)
+  assert.equal(r.out.cause, 'infra')
+  assert.equal(r.out.report.passed, false)
+  assert.equal(r.out.report.cause, 'infra')
+  assert.equal(r.code, 1)
+})
+
+test('exit code null con report freschi e verdi: infra, non verde', () => {
+  const { dir } = repo()
+  writeFutureGreen(dir, 'com.x.ATest')
+  const all = runEnv(nullExit.env, '--worktree', dir, '--all', '--', ...nullExit.cmd)
+  assert.equal(all.out.reportFiles, 1)
+  assert.equal(all.out.passed, false)
+  assert.equal(all.out.cause, 'infra')
+  // Albero sporco: niente riuso, il comando gira anche in modalità gruppo.
+  fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n')
+  const group = runEnv(nullExit.env, '--worktree', dir, '--tests', 'ATest', '--', ...nullExit.cmd)
+  assert.equal(group.out.source, 'run')
+  assert.equal(group.out.reportFiles, 1)
+  assert.equal(group.out.passed, false)
+  assert.equal(group.out.cause, 'infra')
+  assert.equal(group.code, 1)
+})
+
+test('report.details: casi falliti poi errorLines, al massimo 30 voci', () => {
+  const { dir } = repo()
+  const cases = Array.from({ length: 10 }, (_, i) =>
+    `<testcase name="t${i}" classname="com.x.ATest"><failure message="m${i}">s</failure></testcase>`).join('')
+  const f = path.join(dir, 'target', 'surefire-reports', 'TEST-com.x.ATest.xml')
+  fs.writeFileSync(f, `<testsuite name="com.x.ATest" tests="10" errors="0" skipped="0" failures="10">${cases}</testsuite>`)
+  const t = new Date(Date.now() + 60 * 1000)
+  fs.utimesSync(f, t, t)
+  fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n')
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', "for(let i=0;i<40;i++)console.log('[ERROR] riga '+i);process.exit(1)")
+  assert.equal(r.out.cause, 'test')
+  assert.equal(r.out.errorLines.length, 25)
+  assert.equal(r.out.report.details.length, 30)
+  assert.equal(r.out.report.details[0], 'com.x.ATest#t0: m0')
+  assert.equal(r.out.report.details[9], 'com.x.ATest#t9: m9')
+  assert.equal(r.out.report.details[10], '[ERROR] riga 0')
+  assert.equal(r.out.report.details[29], '[ERROR] riga 19')
 })
 
 test('casi falliti: cause test, report con details', () => {
