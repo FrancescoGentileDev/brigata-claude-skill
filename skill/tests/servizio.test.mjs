@@ -452,6 +452,23 @@ test('fuori gruppo: nessuna correzione, in reservedRequests e in outOfGroup', as
   assert.match(r.byLabel('passe:g1')[0].prompt, /starts with "\[fuori gruppo\]"/)
 })
 
+test('fuori gruppo: il tournant non riceve i finding fuori gruppo nella Last review, quelli del gruppo sì', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (/^commis:test:g1:\d$/.test(l)) return RED
+    if (l === 'passe:g1') return { verdict: 'da-correggere', findings: [finding('A.java', 'npe in A'), finding('skill/other/Z.java', '[fuori gruppo] pom needs junit', 'bloccante')] }
+    return undefined
+  }))
+  const t = r.byLabel('tournant:g1')
+  assert.equal(t.length, 1, 'test rossi: il tournant deve girare')
+  const m = /^Last review[^\n{]*?: (\{.*)$/m.exec(t[0].prompt)
+  assert.ok(m, 'riga Last review assente')
+  const last = JSON.parse(m[1])
+  assert.deepEqual(last.findings.map((f) => f.issue), ['npe in A'])
+  assert.ok(!t[0].prompt.includes('pom needs junit'), 'il finding fuori gruppo non entra nel prompt del tournant')
+  const g1 = r.result.groups.find((g) => g.id === 'g1')
+  assert.deepEqual(g1.outOfGroup.map((f) => f.request), ['[passe:g1] skill/other/Z.java: [fuori gruppo] pom needs junit'])
+})
+
 test('fuori gruppo: percorso vuoto, basename nudo, suffisso o basename comune restano nel gruppo', async () => {
   for (const file of ['', 'A.java', 'src/main/java/A.java', 'C:\\repo\\other\\A.java']) {
     let n = 0
