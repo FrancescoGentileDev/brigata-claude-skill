@@ -2,6 +2,7 @@ package it.brigata.sandbox.report;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import it.brigata.sandbox.Fixture;
 import it.brigata.sandbox.conto.Conto;
@@ -77,6 +78,18 @@ class ChiusuraGiornataGoldenTest {
     void topTreConPareggioPerIncasso() {
         ReportGiornata report = new ChiusuraGiornata(menu, magazzino, conto).calcola(giornata());
         assertEquals(List.of("TAG", "PAT", "ACQ"), report.piuVenduti());
+
+        // Una porzione ciascuno: conta solo l'incasso, che qui differisce dall'ordine del menu
+        // (BRU, PAT, TIR) e dall'ordine dei codici, crescente o decrescente.
+        Magazzino altroMagazzino = Fixture.magazzino();
+        OrdineService altroService = new OrdineService(menu, altroMagazzino);
+        altroService.apri(3, 1);
+        altroService.aggiungi(3, "BRU", 1);
+        altroService.aggiungi(3, "PAT", 1);
+        altroService.aggiungi(3, "TIR", 1);
+        altroService.chiudi(3);
+        ReportGiornata pareggio = new ChiusuraGiornata(menu, altroMagazzino, conto).calcola(altroService.chiusi());
+        assertEquals(List.of("TIR", "BRU", "PAT"), pareggio.piuVenduti());
     }
 
     @Test
@@ -89,6 +102,14 @@ class ChiusuraGiornataGoldenTest {
         ReportGiornata report = chiusura.calcola(chiusi);
         assertEquals(Map.of("BRU", 4, "TAG", 17), report.sottoSoglia());
         assertEquals(List.of("BRU", "TAG"), new ArrayList<>(report.sottoSoglia().keySet()));
+        assertTrue(ExportCsv.csv(report).endsWith("piu venduti;3;ACQ\nsotto soglia;BRU;4\nsotto soglia;TAG;17\n"),
+                ExportCsv.csv(report));
+
+        // ACQ viene dopo nel menu ma prima in ordine alfabetico: le chiavi seguono il menu.
+        chiusura.soglia("ACQ", 18);
+        ReportGiornata conAcqua = chiusura.calcola(chiusi);
+        assertEquals(List.of("BRU", "TAG", "ACQ"), new ArrayList<>(conAcqua.sottoSoglia().keySet()));
+        assertEquals(17, conAcqua.sottoSoglia().get("ACQ"));
         assertThrows(IllegalArgumentException.class, () -> chiusura.soglia("TAG", -1));
     }
 
