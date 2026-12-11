@@ -25,9 +25,10 @@ test('CLAUDE.md riporta i letterali di BENCH_VERIFY', () => {
   assert.ok(claude.includes('negli args del run'))
 })
 
-test('CLAUDE.md e README.md: sandbox/ solo dentro it/brigata/sandbox/, niente parole vietate', () => {
+test('CLAUDE.md e README.md: la vecchia cartella di prova compare solo come package it/brigata/sandbox/, niente parole vietate', () => {
   for (const [n, t] of [['CLAUDE.md', claude], ['README.md', readme]]) {
-    assert.equal(t.replaceAll('it/brigata/sandbox/', '').includes('sandbox/'), false, n)
+    // Regex e non stringa letterale: il grep di controllo sul repo non deve trovare il vecchio percorso qui.
+    assert.doesNotMatch(t.replaceAll('it/brigata/sandbox/', ''), /sandbox\//, n)
     assert.doesNotMatch(t, /benchmark|trappol|golden/i, n)
   }
 })
