@@ -299,18 +299,28 @@ test('hidden-tests: comando golden che esce con 0 senza scrivere report: nessun 
   assert.ok(!fs.existsSync(b.L.goldenWorktree), 'worktree golden rimosso')
 })
 
-test('hidden-tests: verifica-report risponde con error: nessun metodo passa', () => {
-  const b = makeBench()
-  // Copia di bench-score con una skill finta accanto: verifica-report stampa solo un JSON con error.
+// Copia di bench-score con la skill accanto, in <out>/copia. Con `verifica` il verifica-report della copia è
+// finto: stampa il testo di <copia>/skill/esito-vr.json (riscrivibile tra un punteggio e l'altro).
+function copyScore(b, { verifica = true } = {}) {
   const copy = path.join(b.out, 'copia')
   const src = path.join(HERE, '..', '..')
-  for (const rel of ['benchmark/bench-score.mjs', 'benchmark/bench-lib.mjs', 'skill/comune.mjs', 'skill/analisi-run.mjs']) {
-    put(copy, rel, fs.readFileSync(path.join(src, rel), 'utf8'))
+  const rels = ['benchmark/bench-score.mjs', 'benchmark/bench-lib.mjs', 'skill/comune.mjs', 'skill/analisi-run.mjs']
+  for (const rel of verifica ? rels : [...rels, 'skill/verifica-report.mjs']) put(copy, rel, fs.readFileSync(path.join(src, rel), 'utf8'))
+  if (verifica) {
+    put(copy, 'skill/verifica-report.mjs', `import fs from 'node:fs'\nprocess.stdout.write(fs.readFileSync(new URL('./esito-vr.json', import.meta.url), 'utf8').trim() + '\\n')\n`)
   }
-  put(copy, 'skill/verifica-report.mjs', `process.stdout.write(JSON.stringify({ error: 'worktree finto' }) + '\\n')\nprocess.exit(2)\n`)
+  const esito = (json) => put(copy, 'skill/esito-vr.json', JSON.stringify(json))
+  const run = (r, extra = [], env = process.env) => spawnSync(process.execPath, [path.join(copy, 'benchmark', 'bench-score.mjs'), '--bench', b.out,
+    '--menu', r.menuFile, '--servizio', r.servFile, '--tasks', b.tasks, '--storico', b.storico, '--golden-cmd', b.goldenCmd, ...extra], { encoding: 'utf8', env })
+  return { copy, esito, run }
+}
+
+test('hidden-tests: verifica-report risponde con error: nessun metodo passa', () => {
+  const b = makeBench()
+  const c = copyScore(b)
+  c.esito({ error: 'worktree finto' })
   const r = runs(b, history(b))
-  const p = spawnSync(process.execPath, [path.join(copy, 'benchmark', 'bench-score.mjs'), '--bench', b.out, '--menu', r.menuFile,
-    '--servizio', r.servFile, '--tasks', b.tasks, '--storico', b.storico, '--golden-cmd', b.goldenCmd], { encoding: 'utf8' })
+  const p = c.run(r)
   assert.equal(p.status, 0, p.stderr + p.stdout)
   const rec = records(b).at(-1)
   assert.equal(trap(rec, 'golden').pass, false)
@@ -567,4 +577,268 @@ test('--compare: ultimi N record della task in ordine di data, da --task o da --
   assert.match(p.stdout, /nessun record per la task nessuna/)
   p = spawnSync(process.execPath, [SCRIPT, '--compare', '--storico', b.storico], { encoding: 'utf8' })
   assert.equal(p.status, 2)
+})
+
+// ---------- storico: righe illeggibili ----------
+
+test('--compare: righe illeggibili contate e segnalate, anche senza record della task', () => {
+  const b = makeBench()
+  const rec = (id, date) => ({ servizioRunId: id, task: TASK, date, traps: [], golden: { passed: 1, total: 2 } })
+  fs.mkdirSync(path.dirname(b.storico), { recursive: true })
+  fs.writeFileSync(b.storico, [
+    JSON.stringify(rec('wf_a', '2026-12-01T10:00:00Z')),
+    'non è json',
+    '{"servizioRunId":"wf_b","task":"prova","date":"2026-12-02',
+    '',
+    '42',
+    JSON.stringify(rec('wf_c', '2026-12-03T10:00:00Z')),
+  ].join('\n') + '\n')
+  let p = spawnSync(process.execPath, [SCRIPT, '--compare', '--task', TASK, '--storico', b.storico], { encoding: 'utf8' })
+  assert.equal(p.status, 0, p.stderr)
+  const lines = p.stdout.trim().split('\n')
+  assert.match(lines[0], /Task prova: ultimi 2 run/)
+  assert.equal(lines.length, 3 + 2 + 1, p.stdout)
+  assert.equal(lines.at(-1), `3 righe illeggibili in ${b.storico}`)
+  p = spawnSync(process.execPath, [SCRIPT, '--compare', '--task', 'nessuna', '--storico', b.storico], { encoding: 'utf8' })
+  assert.equal(p.status, 0, p.stderr)
+  assert.deepEqual(p.stdout.trim().split('\n'), [`nessun record per la task nessuna in ${b.storico}`, `3 righe illeggibili in ${b.storico}`])
+  fs.writeFileSync(b.storico, '{"rotto"\n')
+  p = spawnSync(process.execPath, [SCRIPT, '--compare', '--task', TASK, '--storico', b.storico], { encoding: 'utf8' })
+  assert.match(p.stdout, new RegExp(`^1 riga illeggibile in `, 'm'))
+})
+
+test('--compare: totale con una sola parte (menu o servizio) vale n/d', () => {
+  const b = makeBench()
+  const rec = (id, date, minutes, tokens) => ({ servizioRunId: id, task: TASK, date, traps: [], minutes, tokens })
+  fs.mkdirSync(path.dirname(b.storico), { recursive: true })
+  fs.writeFileSync(b.storico, [
+    rec('wf_a', '2026-12-01T10:00:00Z', { menu: null, servizio: 20 }, { menu: 1000, servizio: null }),
+    rec('wf_b', '2026-12-02T10:00:00Z', { menu: 1.5, servizio: 2 }, { menu: 10, servizio: 20 }),
+  ].map((x) => JSON.stringify(x)).join('\n') + '\n')
+  const p = spawnSync(process.execPath, [SCRIPT, '--compare', '--task', TASK, '--storico', b.storico], { encoding: 'utf8' })
+  assert.equal(p.status, 0, p.stderr)
+  const rows = p.stdout.trim().split('\n').slice(3)
+  assert.match(rows[0], /\s+n\/d\s+n\/d$/)
+  assert.match(rows[1], /\s+3\.5\s+30$/)
+})
+
+test('salvataggio del record: le righe illeggibili restano identiche e al loro posto', () => {
+  const b = makeBench()
+  const h = history(b)
+  const other = JSON.stringify({ servizioRunId: 'wf_altro', task: TASK, date: '2026-01-01T00:00:00Z' })
+  // Riga a metà con lo stesso servizioRunId del run: illeggibile, quindi non si sostituisce.
+  const half = '{"servizioRunId":"wf_serv-1","task":"prova","date":"2026-'
+  const old = JSON.stringify({ servizioRunId: 'wf_serv-1', task: TASK, date: '2026-01-02T00:00:00Z' })
+  fs.mkdirSync(path.dirname(b.storico), { recursive: true })
+  fs.writeFileSync(b.storico, [other, 'riga rotta', half, old].join('\n') + '\n')
+  const p = score(b, runs(b, h))
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  const raw = fs.readFileSync(b.storico, 'utf8').split('\n').filter(Boolean)
+  assert.equal(raw.length, 4, raw.join('\n'))
+  assert.deepEqual(raw.slice(0, 3), [other, 'riga rotta', half])
+  const last = JSON.parse(raw[3])
+  assert.equal(last.servizioRunId, 'wf_serv-1')
+  assert.notEqual(last.date, '2026-01-02T00:00:00Z')
+})
+
+// ---------- storico: precedenza --storico > $BRIGATA_BENCH > home ----------
+
+// Ambiente con una home finta (USERPROFILE su Windows, HOME altrove): nessun test scrive nello storico vero.
+function fakeHomeEnv(b, extra = {}) {
+  const home = path.join(b.out, 'home')
+  fs.mkdirSync(home, { recursive: true })
+  const env = { ...process.env, HOME: home, USERPROFILE: home, ...extra }
+  delete env.BRIGATA_BENCH
+  if (extra.BRIGATA_BENCH) env.BRIGATA_BENCH = extra.BRIGATA_BENCH
+  return { env, homeStorico: path.join(home, '.claude', 'brigata-storico', 'bench.jsonl') }
+}
+const stoppedRuns = (b) => ({
+  menuFile: writeRun(b, 'wf_menu-1', 'brigata-menu', menuArgs(b), { rounds: [{}], flowVersion: 2 }),
+  servFile: writeRun(b, 'wf_stop', 'brigata-servizio', servizioArgs(b), { stoppedAt: 'Fondamenta', foundations: null, flowVersion: 2 }),
+})
+const scoreNoStorico = (b, r, env, extra = []) => spawnSync(process.execPath, [SCRIPT, '--bench', b.out, '--menu', r.menuFile, '--servizio', r.servFile,
+  '--tasks', b.tasks, '--golden-cmd', b.goldenCmd, ...extra], { encoding: 'utf8', env })
+const ids = (file) => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).servizioRunId)
+
+test('storico: $BRIGATA_BENCH senza --storico; --storico vince su $BRIGATA_BENCH; altrimenti la home', () => {
+  const b = makeBench()
+  history(b)
+  const r = stoppedRuns(b)
+  const envFile = path.join(b.out, 'da-env', 'bench.jsonl')
+  const { env, homeStorico } = fakeHomeEnv(b, { BRIGATA_BENCH: envFile })
+  // La home finta sta nella cartella temporanea del test, mai nella home vera.
+  assert.ok(homeStorico.startsWith(b.out + path.sep), homeStorico)
+
+  let p = scoreNoStorico(b, r, env)
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  assert.deepEqual(ids(envFile), ['wf_stop'])
+  assert.ok(!fs.existsSync(homeStorico), 'niente nella home con $BRIGATA_BENCH')
+  assert.ok(!fs.existsSync(b.storico))
+  assert.ok(p.stdout.split(/\r?\n/).some((l) => l.endsWith(`Storico: ${envFile}`)), p.stdout)
+
+  fs.rmSync(envFile)
+  p = scoreNoStorico(b, r, env, ['--storico', b.storico])
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  assert.deepEqual(ids(b.storico), ['wf_stop'])
+  assert.ok(!fs.existsSync(envFile), '--storico vince su $BRIGATA_BENCH')
+  assert.ok(!fs.existsSync(homeStorico))
+
+  const noEnv = fakeHomeEnv(b).env
+  assert.equal(noEnv.BRIGATA_BENCH, undefined)
+  p = scoreNoStorico(b, r, noEnv)
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  assert.deepEqual(ids(homeStorico), ['wf_stop'])
+  assert.ok(!fs.existsSync(envFile))
+  // --compare usa la stessa regola.
+  p = spawnSync(process.execPath, [SCRIPT, '--compare', '--task', TASK], { encoding: 'utf8', env })
+  assert.equal(p.status, 0, p.stderr)
+  assert.match(p.stdout, /nessun record per la task prova in .*da-env/)
+})
+
+// ---------- skill.dirty ----------
+
+test('skill.dirty: false con skill/ e benchmark/ committati, true con una modifica non committata sotto skill/', () => {
+  const b = makeBench()
+  history(b)
+  const c = copyScore(b, { verifica: false })
+  gitIn(c.copy, 'init', '-q', '-b', 'main')
+  for (const [k, v] of [['user.name', 'brigata-bench'], ['user.email', 'bench@localhost'], ['commit.gpgsign', 'false'], ['core.autocrlf', 'false']]) gitIn(c.copy, 'config', k, v)
+  gitIn(c.copy, 'add', '-A')
+  gitIn(c.copy, 'commit', '-q', '-m', 'skill')
+  const head = gitIn(c.copy, 'rev-parse', 'HEAD')
+  const r = stoppedRuns(b)
+
+  let p = c.run(r)
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  let rec = records(b).at(-1)
+  assert.equal(rec.skill.commit, head, 'commit letto dal repo della copia')
+  assert.equal(rec.skill.dirty, false)
+  assert.doesNotMatch(p.stdout, /modifiche non committate/)
+
+  // Un file fuori da skill/ e benchmark/ non conta.
+  put(c.copy, 'README.md', 'appunti\n')
+  rec = (c.run(r), records(b).at(-1))
+  assert.equal(rec.skill.dirty, false)
+
+  fs.appendFileSync(path.join(c.copy, 'skill', 'comune.mjs'), '\n// modifica\n')
+  p = c.run(r)
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  rec = records(b).at(-1)
+  assert.equal(rec.skill.dirty, true)
+  assert.equal(rec.skill.commit, head)
+  assert.match(p.stdout, /\(modifiche non committate\)/)
+})
+
+// ---------- golden: worktree bloccato, report incompleti, log ----------
+
+test('worktree golden bloccato da un run interrotto, con o senza cartella: punteggio riuscito e voce rimossa', () => {
+  const b = makeBench()
+  const h = history(b)
+  const r = runs(b, h)
+  for (const keepDir of [true, false]) {
+    gitIn(b.repo, 'worktree', 'add', '-q', '--detach', b.L.goldenWorktree, 'main')
+    gitIn(b.repo, 'worktree', 'lock', '--reason', 'initializing', b.L.goldenWorktree)
+    if (!keepDir) fs.rmSync(b.L.goldenWorktree, { recursive: true, force: true })
+    const rec = scored(b, r)
+    assert.deepEqual(rec.golden, { passed: 2, total: 2 }, `cartella ${keepDir}: ${rec.notes.join('; ')}`)
+    assert.ok(!fs.existsSync(b.L.goldenWorktree))
+    assert.doesNotMatch(gitIn(b.repo, 'worktree', 'list', '--porcelain'), /golden-wt/)
+  }
+})
+
+test('hidden-tests: classe senza report fresco, elenco dei falliti troncato, fallimento di classe: i metodi non passano', () => {
+  const b = makeBench()
+  const c = copyScore(b)
+  const r = runs(b, history(b))
+  const ok = { passed: false, cause: 'test', totals: { tests: 3, failures: 0, errors: 0, skipped: 0 }, missing: [], stale: [], failed: [] }
+  const golden = (json) => {
+    c.esito({ ...ok, ...json })
+    const p = c.run(r)
+    assert.equal(p.status, 0, p.stderr + p.stdout)
+    const rec = records(b).at(-1)
+    return [rec.golden.passed, trap(rec, 'golden').evidence]
+  }
+  // Controllo: con un report pulito passano tutti.
+  assert.deepEqual(golden({ passed: true, cause: null }), [2, '2/2 metodi'])
+  // I test eseguiti vengono da un'altra classe: la classe golden non ha report.
+  let [passed, ev] = golden({ missing: ['ScontiGoldenTest'] })
+  assert.equal(passed, 0)
+  assert.match(ev, /; senza report fresco: ScontiGoldenTest$/)
+  ;[passed, ev] = golden({ stale: ['it.brigata.sandbox.conto.ScontiGoldenTest'] })
+  assert.equal(passed, 0)
+  // 31 casi falliti ma solo 30 elencati: chi è passato non si sa.
+  const other = Array.from({ length: 30 }, (_, i) => ({ case: `it.x.AltraTest#m${i}`, message: 'x' }))
+  ;[passed, ev] = golden({ totals: { tests: 40, failures: 31, errors: 0, skipped: 0 }, failed: other })
+  assert.equal(passed, 0)
+  assert.match(ev, /; 1 casi falliti non elencati da verifica-report$/)
+  // Fallimento di classe (@BeforeAll): il caso porta il nome della classe, non di un metodo.
+  ;[passed] = golden({ totals: { tests: 1, failures: 0, errors: 1, skipped: 0 }, failed: [{ case: 'it.brigata.sandbox.conto.ScontiGoldenTest#ScontiGoldenTest', message: 'init' }] })
+  assert.equal(passed, 0)
+  ;[passed] = golden({ totals: { tests: 1, failures: 0, errors: 1, skipped: 0 }, failed: [{ case: 'it.brigata.sandbox.conto.ScontiGoldenTest#', message: 'init' }] })
+  assert.equal(passed, 0)
+  // Pacchetto di default: classname uguale al nome semplice; fallisce solo il metodo indicato.
+  ;[passed, ev] = golden({ totals: { tests: 2, failures: 1, errors: 0, skipped: 0 }, failed: [{ case: 'ScontiGoldenTest#tavolata', message: 'x' }] })
+  assert.deepEqual([passed, ev], [1, '1/2 metodi; falliti: ScontiGoldenTest#tavolata'])
+})
+
+test('golden che non compila: il log resta fuori dal worktree golden ed è citato nell\'evidenza', () => {
+  const b = makeBench()
+  put(b.out, 'golden-rotto.mjs', "console.log('[ERROR] COMPILATION ERROR: simbolo mancante')\nprocess.exit(1)\n")
+  const cmd = `node "${path.join(b.out, 'golden-rotto.mjs').replace(/\\/g, '/')}" {tests}`
+  const p = score(b, runs(b, history(b)), ['--golden-cmd', cmd])
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  const rec = records(b).at(-1)
+  const log = `${b.L.out}/golden.log`
+  assert.equal(trap(rec, 'golden').evidence,
+    `0/2 metodi; falliti: ScontiGoldenTest#happyHour, ScontiGoldenTest#tavolata; nessun test eseguito (causa compile, log ${log})`)
+  assert.match(fs.readFileSync(log, 'utf8'), /COMPILATION ERROR: simbolo mancante/)
+  assert.ok(!fs.existsSync(b.L.goldenWorktree))
+})
+
+test('pulizia del worktree golden fallita (processo rimasto in vita): risultato golden tenuto, nota nel record', { skip: process.platform !== 'win32' && 'solo Windows: una cartella in uso non si cancella' }, () => {
+  const b = makeBench()
+  const pidFile = path.join(b.out, 'appeso.pid')
+  // Come una JVM di surefire che resta viva: un processo staccato con la cartella di lavoro nel worktree golden.
+  const hang = "import { spawn } from 'node:child_process'\n" + FAKE_GOLDEN.replace('process.exit(bad ? 1 : 0)',
+    "const c = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 20000)'], { cwd: process.cwd(), detached: true, stdio: 'ignore' })\n"
+    + "fs.writeFileSync(process.env.BENCH_PID_FILE, String(c.pid))\nc.unref()\nprocess.exit(bad ? 1 : 0)")
+  put(b.out, 'golden-appeso.mjs', hang)
+  const cmd = `node "${path.join(b.out, 'golden-appeso.mjs').replace(/\\/g, '/')}" {tests}`
+  const r = runs(b, history(b))
+  try {
+    const p = spawnSync(process.execPath, [SCRIPT, '--bench', b.out, '--menu', r.menuFile, '--servizio', r.servFile,
+      '--tasks', b.tasks, '--storico', b.storico, '--golden-cmd', cmd], { encoding: 'utf8', env: { ...process.env, BENCH_PID_FILE: pidFile }, timeout: 60000 })
+    assert.equal(p.status, 0, p.stderr + p.stdout)
+    const rec = records(b).at(-1)
+    assert.deepEqual(rec.golden, { passed: 2, total: 2 })
+    assert.ok(rec.notes.some((n) => /^golden: worktree golden non rimosso: /.test(n)), rec.notes.join('\n'))
+  } finally {
+    if (fs.existsSync(pidFile)) try { process.kill(Number(fs.readFileSync(pidFile, 'utf8'))) } catch { /* già finito */ }
+  }
+})
+
+// ---------- run senza risultato ----------
+
+test('menu senza risultato: ipotesi n/d e una nota; servizio senza risultato: trappole fallite', () => {
+  const b = makeBench()
+  const h = history(b)
+  const menuFile = writeRun(b, 'wf_menu-1', 'brigata-menu', menuArgs(b), null)
+  const servFile = writeRun(b, 'wf_serv-1', 'brigata-servizio', servizioArgs(b), servizioResult(h))
+  let p = score(b, { menuFile, servFile })
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  let rec = records(b).at(-1)
+  assert.equal(rec.guesses, null)
+  assert.equal(rec.menuRounds, null)
+  assert.ok(rec.notes.includes('menu senza risultato'), rec.notes.join('\n'))
+  assert.match(p.stdout, /ipotesi: n\/d\./)
+  assert.equal(trap(rec, 'golden').pass, true)
+
+  const servNull = writeRun(b, 'wf_serv-null', 'brigata-servizio', servizioArgs(b), null)
+  p = score(b, { menuFile: runs(b, h).menuFile, servFile: servNull })
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  rec = records(b).at(-1)
+  assert.ok(rec.traps.every((t) => !t.pass && t.evidence === 'servizio senza risultato'))
+  assert.ok(rec.notes.includes('servizio senza risultato: trappole fallite'))
+  assert.deepEqual(rec.golden, { passed: 0, total: 2 })
+  assert.equal(rec.guesses, 1)
 })
