@@ -84,6 +84,21 @@ test('CLI: exit 0 senza errori, exit 2 senza --args o con file illeggibile', wit
   assert.equal(spawnSync(process.execPath, [PREFLIGHT, '--args', path.join(tmp, 'non-esiste.json')], { encoding: 'utf8' }).status, 2)
 }))
 
+test('CLI lanciata attraverso una junction o un symlink: main parte', withEnv(({ args, tmp }) => {
+  const link = path.join(tmp, 'skill-link')
+  fs.symlinkSync(ROOT, link, 'junction')
+  const f = path.join(tmp, 'args.json')
+  fs.writeFileSync(f, JSON.stringify(args))
+  const ok = spawnSync(process.execPath, [path.join(link, 'preflight.mjs'), '--args', f], { encoding: 'utf8' })
+  assert.equal(ok.status, 0, ok.stderr)
+  assert.deepEqual(JSON.parse(ok.stdout), { errors: [], warnings: [] })
+  delete args.repo
+  fs.writeFileSync(f, JSON.stringify(args))
+  const ko = spawnSync(process.execPath, [path.join(link, 'preflight.mjs'), '--args', f], { encoding: 'utf8' })
+  assert.equal(ko.status, 1)
+  assert.deepEqual(JSON.parse(ko.stdout).errors, ['arg mancante: repo'])
+}))
+
 test('skillDir relativo e verifica-report.mjs assente', withEnv(({ args }) => {
   assert.ok(preflight({ ...args, skillDir: 'skill' }).errors.includes('skillDir non assoluto: skill'))
   const empty = fwd(path.join(args.worktreeRoot, 'vuota'))
@@ -118,6 +133,15 @@ test('newFiles: assente va bene, già presente è errore', withEnv(({ args }) =>
   assert.deepEqual(preflight(args).errors, [])
   args.plan.groups[1].newFiles = ['src/B.js']
   assert.ok(preflight(args).errors.includes('file nuovo già presente su feat: src/B.js'))
+}))
+
+test('newFiles già presente su taskBranch con --resume: warning, non errore', withEnv(({ args }) => {
+  args.plan.foundations.files = ['src/C.js']
+  args.plan.foundations.newFiles = ['src/C.js']
+  assert.ok(preflight(args).errors.includes('file nuovo già presente su feat: src/C.js'))
+  const r = preflight(args, { resume: true })
+  assert.deepEqual(r.errors, [])
+  assert.ok(r.warnings.includes('file nuovo già presente su feat: src/C.js'))
 }))
 
 test('branch assente: base e task', withEnv(({ args }) => {
@@ -210,6 +234,16 @@ test('task.md con file diversi e gruppo in più: warning', withEnv(({ args }) =>
   const w = preflight(args).warnings.find((x) => x.startsWith('task.md non allineato'))
   assert.ok(w.includes('gruppi di task.md non nel piano: g3'))
   assert.ok(w.includes('file diversi per g1'))
+}))
+
+const TASK_MD_EN = (entries) => `# t\n\n## Parallelization\n\n### Phase A\n\n- **base** note\n\n### Phase B\n\n${entries}\n\n## Other\n\n- **Decision** — no file line\n`
+
+test('task.md con il titolo in un\'altra lingua: le voci C4 si leggono lo stesso', withEnv(({ args }) => {
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD_EN(ENTRY('g1', ['src/A.js']) + ENTRY('g2', ['src/B.js'])))
+  assert.deepEqual(preflight(args).warnings, [])
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD_EN(ENTRY('g1', ['src/A.js'])))
+  const w = preflight(args).warnings
+  assert.ok(w.includes('task.md non allineato al piano: gruppi assenti in task.md: g2'), w.join('|'))
 }))
 
 test('task.md illeggibile o senza sezione: nessun warning', withEnv(({ args }) => {

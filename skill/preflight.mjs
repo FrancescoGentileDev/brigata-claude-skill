@@ -53,20 +53,31 @@ function listWorktrees(repo) {
 }
 
 // Groups of task.md in the C4 format: "- **<id>** — ..." then a "File: `a`, `b`" line. Map id -> files, or null.
+// Sotto il titolo "## Parallelizzazione" conta ogni voce in grassetto. Senza quel titolo (documento in un'altra
+// lingua, titolo cambiato) si legge tutto il file e contano solo le voci "- **<id>** — " con una riga "File:".
 function readTaskMd(taskDir) {
   let text
   try { text = fs.readFileSync(path.join(taskDir, 'task.md'), 'utf8') } catch { return null }
   const lines = text.replace(/\r\n/g, '\n').split('\n')
   const start = lines.findIndex((l) => /^##\s+Parallelizzazione\b/.test(l))
-  if (start < 0) return null
+  const byHeading = start >= 0
   const entries = new Map()
   let cur = null
-  for (let i = start + 1; i < lines.length; i++) {
+  for (let i = byHeading ? start + 1 : 0; i < lines.length; i++) {
     const l = lines[i]
-    if (/^##\s/.test(l) && !/^###/.test(l)) break
-    const m = /^\s*-\s+\*\*([^*]+)\*\*/.exec(l)
-    if (m) { cur = m[1].trim(); entries.set(cur, null); continue }
-    if (cur && entries.get(cur) === null) {
+    if (/^#{1,2}\s/.test(l)) {
+      if (byHeading) break
+      cur = null
+      continue
+    }
+    const m = (byHeading ? /^\s*-\s+\*\*([^*]+)\*\*/ : /^\s*-\s+\*\*([^*]+)\*\*\s*\u2014/).exec(l)
+    if (m) {
+      cur = m[1].trim()
+      if (byHeading) entries.set(cur, null)
+      continue
+    }
+    if (!byHeading && /^-\s/.test(l)) { cur = null; continue }
+    if (cur && !(entries.has(cur) && entries.get(cur) !== null)) {
       const f = /^\s*File:\s*(.*)$/.exec(l)
       if (f) {
         const seg = f[1].split(/\bTest:/)[0]
@@ -123,7 +134,8 @@ export function preflight(args, { resume = false } = {}) {
       if (/^([A-Za-z]:|\/)/.test(f) || f.includes('\\') || f.split('/').includes('..')) continue
       const present = gitOk(A.repo, ['cat-file', '-e', `${A.taskBranch}:${f}`])
       if (newKeys.has(f)) {
-        if (present) errors.push(`file nuovo già presente su ${A.taskBranch}: ${f}`)
+        // In ripresa il commit delle fondamenta è già su taskBranch: un file nuovo già presente si riusa, non è un errore.
+        if (present) (resume ? warnings : errors).push(`file nuovo già presente su ${A.taskBranch}: ${f}`)
       } else if (!present) errors.push(`file assente su ${A.taskBranch}: ${f}`)
     }
   }
@@ -209,7 +221,10 @@ function main(argv) {
   return res.errors.length ? 1 : 0
 }
 
+// Node dà import.meta.url come percorso reale del modulo principale ma lascia argv[1] come è stato scritto:
+// attraverso una junction o un symlink (la skill si installa così) i due differiscono, quindi si risolvono entrambi.
+const real = (p) => { try { return fs.realpathSync(p) } catch { return path.resolve(p) } }
 const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
-if (process.argv[1] && same(path.resolve(process.argv[1]), path.resolve(fileURLToPath(import.meta.url)))) {
+if (process.argv[1] && same(real(process.argv[1]), real(fileURLToPath(import.meta.url)))) {
   process.exitCode = main(process.argv.slice(2))
 }
