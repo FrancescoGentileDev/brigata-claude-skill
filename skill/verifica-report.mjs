@@ -176,7 +176,9 @@ if (!all && tests.length && out.clean) {
 if (!result) {
   if (!command.length) {
     const r = evaluate(all ? 0 : lastCommit)
-    Object.assign(out, r, { source: 'none', cause: 'unknown', reason: 'reports not reusable and no command after --' })
+    // Fresh reports with failed cases still count: 'test' comes before 'unknown'.
+    const failedCases = r.totals.failures > 0 || r.totals.errors > 0
+    Object.assign(out, r, { source: 'none', cause: failedCases ? 'test' : 'unknown', reason: 'reports not reusable and no command after --' })
     out.report = buildReport(out)
     process.stdout.write(JSON.stringify(out) + '\n')
     process.exit(1)

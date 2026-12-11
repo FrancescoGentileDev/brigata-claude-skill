@@ -406,6 +406,9 @@ test('task.md: i blocchi di codice recintati non chiudono la sezione e non danno
   // A fake entry in an indented ~~~ fence under a group (the fence holds a ``` line that does not close it).
   fs.writeFileSync(md, TASK_MD(`${g1}  ~~~\n  \`\`\`\n  - **g9** — finto\n    File: \`src/C.js\`.\n  ~~~\n${g2}`))
   assert.deepEqual(preflight(args).warnings, [])
+  // "```x```" at line start is an inline span, not a fence: the entries after it still count.
+  fs.writeFileSync(md, TASK_MD(`${g1}\n\`\`\`x\`\`\` testo\n\n${g2}`))
+  assert.deepEqual(preflight(args).warnings, [])
   // A fenced "## Parallelizzazione" before the real section is not the section.
   fs.writeFileSync(md, `# t\n\n\`\`\`md\n## Parallelizzazione\n- **g9** — finto\n  File: \`src/C.js\`.\n\`\`\`\n\n${TASK_MD(g1 + g2).slice(4)}`)
   assert.deepEqual(preflight(args).warnings, [])

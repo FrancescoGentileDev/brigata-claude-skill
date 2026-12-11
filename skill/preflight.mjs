@@ -65,7 +65,9 @@ function fencedLines(lines) {
   const code = []
   let open = null
   for (const l of lines) {
-    const m = FENCE.exec(l)
+    let m = FENCE.exec(l)
+    // A backtick fence cannot have backticks in its info string: "```x```" is an inline span, not a fence.
+    if (!open && m && m[1][0] === '`' && l.slice(l.indexOf(m[1]) + m[1].length).includes('`')) m = null
     if (!open) {
       if (m) open = m[1]
       code.push(Boolean(m))

@@ -101,7 +101,8 @@ test('--repo: esclude gli altri repo e i record senza repo; il percorso è norma
     { runId: 'b', repo: 'c:/altro', flowVersion: 2, groups: three('b', 'saucier') },
     { runId: 'c', groups: three('c', 'poissonnier') },
   ])
-  const o = JSON.parse(run('--storico', f, '--repo', 'C:\\X\\Repo\\').stdout)
+  // Same case as the stored key (normRepo lowercases on win32 only); backslashes and trailing slash still normalised.
+  const o = JSON.parse(run('--storico', f, '--repo', 'c:\\x\\repo\\').stdout)
   assert.equal(o.runs, 1)
   assert.deepEqual(Object.keys(o.stations), ['partie'])
   assert.ok(!/mescolati/.test(o.note || ''))
@@ -144,6 +145,14 @@ test('meno di 3 campioni: default 6 e nota, mai i dati di altri repo', () => {
   const none = JSON.parse(run('--storico', f, '--repo', 'c:/mai-visto').stdout)
   assert.equal(none.maxFiles.default, 6)
   assert.match(none.note, /dati insufficienti.*; nessun run/)
+})
+
+test('--repo con soli record flowVersion null: la nota non dice che il repo non ha storico', () => {
+  const f = history([{ runId: 'n', repo: 'c:/x/repo', flowVersion: null, groups: three('n') }])
+  const o = JSON.parse(run('--storico', f, '--repo', 'c:/x/repo').stdout)
+  assert.equal(o.runs, 0)
+  assert.match(o.note, /nessun run con flowVersion per il repo/)
+  assert.ok(!/nello storico/.test(o.note))
 })
 
 test('chiave maxFiles: per stazione e default, uguali a stations e pool', () => {

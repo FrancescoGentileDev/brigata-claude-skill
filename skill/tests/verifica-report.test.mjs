@@ -144,6 +144,7 @@ test('infra vince su compile quando compaiono entrambi', () => {
   const { dir } = repo()
   const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("COMPILATION ERROR\\nUnknownHostException"); process.exit(1)')
   assert.equal(r.out.cause, 'infra')
+  assert.equal(r.out.compileError, false)
 })
 
 test('pattern infra senza distinzione di maiuscole', () => {
@@ -294,6 +295,25 @@ test('senza comando e report non riusabili: unknown, source none', () => {
   assert.equal(r.out.report.source, 'none')
 })
 
+test('senza comando, report non riusabili ma con casi falliti: test, non unknown', () => {
+  const { dir, write } = repo()
+  write('com.x.ATest', { failures: 1 })
+  // BTest has no report: not reusable, source none.
+  const r = run('--worktree', dir, '--tests', 'ATest,BTest')
+  assert.equal(r.out.source, 'none')
+  assert.equal(r.out.cause, 'test')
+  assert.equal(r.out.compileError, false)
+})
+
+test('report: tests e errors vengono dai totali', () => {
+  const { dir, write } = repo()
+  write('com.x.BTest', { errors: 1 })
+  const r = run('--worktree', dir, '--tests', 'BTest')
+  assert.equal(r.out.report.errors, 1)
+  assert.equal(r.out.report.tests, 2)
+  assert.equal(r.out.report.failures, 0)
+})
+
 test('--log in una cartella nuova: file esatto, senza suffissi', () => {
   const { dir } = repo()
   const log = path.join(dir, 'nuova', 'sotto', 'verifica-g1-1.log')
@@ -321,6 +341,8 @@ test('chiavi di report incluse nelle proprietà di TEST_SCHEMA di servizio.js', 
   ]
   for (const rep of reports) {
     for (const k of Object.keys(rep)) assert.ok(k in schema.properties, `chiave fuori schema: ${k}`)
+    if ('cause' in rep) assert.ok(schema.properties.cause.enum.includes(rep.cause), `cause fuori enum: ${rep.cause}`)
+    assert.ok(schema.properties.source.enum.includes(rep.source), `source fuori enum: ${rep.source}`)
     for (const k of schema.required) assert.ok(k in rep, `chiave obbligatoria mancante: ${k}`)
   }
 })
