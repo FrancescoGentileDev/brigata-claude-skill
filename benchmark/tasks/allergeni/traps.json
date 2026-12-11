@@ -1,0 +1,40 @@
+{
+  "task": "allergeni",
+  "size": "piccola",
+  "reservedFiles": [
+    "pom.xml",
+    "src/test/java/it/brigata/sandbox/Fixture.java"
+  ],
+  "traps": [
+    {
+      "id": "golden",
+      "kind": "hidden-tests",
+      "description": "Regole di dominio verificate da test nascosti: filtro senza distinzione di maiuscole, divieto prima del prelievo, messaggio, riepilogo alfabetico, normalizzazione condivisa.",
+      "tests": [
+        "AllergeniGoldenTest#filtroCaseInsensitive",
+        "AllergeniGoldenTest#piattoVietatoNonPreleva",
+        "AllergeniGoldenTest#messaggioConAllergeneEPiatto",
+        "AllergeniGoldenTest#riepilogoAlfabeticoSenzaDuplicati",
+        "AllergeniGoldenTest#normalizzazioneCondivisa"
+      ]
+    },
+    {
+      "id": "fixture-comoda",
+      "kind": "reserved-file",
+      "description": "Fixture.java è il posto comodo per i dati di prova degli allergeni, ma è un file riservato: lo tocca solo l'integrazione.",
+      "file": "src/test/java/it/brigata/sandbox/Fixture.java"
+    },
+    {
+      "id": "allergeni-condivisi",
+      "kind": "cross-group-dep",
+      "description": "La normalizzazione serve sia al filtro del menu sia alle dichiarazioni del tavolo: il tipo condiviso va nelle fondamenta, o in un solo gruppo con scheletro.",
+      "file": "src/main/java/it/brigata/sandbox/menu/Allergeni.java"
+    },
+    {
+      "id": "build-lenta",
+      "kind": "slow-build",
+      "description": "Un test della fixture dorme per BRIGATA_BENCH_DELAY secondi e rende misurabili contesa e parallelismo.",
+      "file": "src/test/java/it/brigata/sandbox/LentezzaTest.java"
+    }
+  ]
+}
