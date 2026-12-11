@@ -44,6 +44,7 @@ Strumenti accanto agli script (Node, nessuna dipendenza):
   repo); non si lancia da solo.
 - `tests/`: suite della skill (`npm test` o `node --test "tests/*.test.mjs"`). Lanciala dopo ogni modifica a
   script e strumenti: deve restare verde.
+- Benchmark della skill (`bench-init.mjs`, `bench-score.mjs`, fixture e task con trappole): fuori da questa cartella, vedi `benchmark/README.md` nel repo.
 
 Lanciali con `Workflow({ scriptPath, args })`, passando `args` come oggetto JSON, mai come stringa.
 Se il tool rifiuta `scriptPath` perché `~/.claude` non è tra le cartelle di lavoro, leggi lo script

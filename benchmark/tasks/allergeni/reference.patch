@@ -1,0 +1,166 @@
+diff --git a/src/main/java/it/brigata/sandbox/menu/Allergeni.java b/src/main/java/it/brigata/sandbox/menu/Allergeni.java
+new file mode 100644
+index 0000000..6216b63
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/menu/Allergeni.java
+@@ -0,0 +1,27 @@
++package it.brigata.sandbox.menu;
++
++import java.util.Collection;
++import java.util.HashSet;
++import java.util.Locale;
++import java.util.Set;
++
++/** Normalizzazione condivisa degli allergeni: senza spazi ai bordi e in minuscolo. */
++public final class Allergeni {
++
++    private Allergeni() {
++    }
++
++    /** Insieme immutabile di allergeni normalizzati; null dà un insieme vuoto. */
++    public static Set<String> normalizza(Collection<String> allergeni) {
++        if (allergeni == null) {
++            return Set.of();
++        }
++        Set<String> out = new HashSet<>();
++        for (String a : allergeni) {
++            if (a != null) {
++                out.add(a.trim().toLowerCase(Locale.ROOT));
++            }
++        }
++        return Set.copyOf(out);
++    }
++}
+diff --git a/src/main/java/it/brigata/sandbox/menu/Menu.java b/src/main/java/it/brigata/sandbox/menu/Menu.java
+index 313a6a4..bb011e6 100644
+--- a/src/main/java/it/brigata/sandbox/menu/Menu.java
++++ b/src/main/java/it/brigata/sandbox/menu/Menu.java
+@@ -2,10 +2,12 @@ package it.brigata.sandbox.menu;
+ 
+ import java.util.ArrayList;
+ import java.util.Collection;
++import java.util.Collections;
+ import java.util.LinkedHashMap;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Optional;
++import java.util.Set;
+ 
+ /** Il menu del ristorante: piatti per codice, nell'ordine di inserimento. */
+ public class Menu {
+@@ -36,4 +38,16 @@ public class Menu {
+     public Collection<Piatto> tutti() {
+         return List.copyOf(piatti.values());
+     }
++
++    /** I piatti che non contengono nessuno degli allergeni dati, nell'ordine del menu. */
++    public List<Piatto> senzaAllergeni(Collection<String> allergeni) {
++        Set<String> vietati = Allergeni.normalizza(allergeni);
++        List<Piatto> out = new ArrayList<>();
++        for (Piatto p : piatti.values()) {
++            if (Collections.disjoint(Allergeni.normalizza(p.allergeni()), vietati)) {
++                out.add(p);
++            }
++        }
++        return out;
++    }
+ }
+diff --git a/src/main/java/it/brigata/sandbox/ordini/AllergeneException.java b/src/main/java/it/brigata/sandbox/ordini/AllergeneException.java
+new file mode 100644
+index 0000000..b363ec3
+--- /dev/null
++++ b/src/main/java/it/brigata/sandbox/ordini/AllergeneException.java
+@@ -0,0 +1,23 @@
++package it.brigata.sandbox.ordini;
++
++/** Un piatto contiene un allergene dichiarato dal tavolo. */
++public class AllergeneException extends RuntimeException {
++
++    private final String allergene;
++    private final String codicePiatto;
++
++    public AllergeneException(String allergene, String codicePiatto, String nomePiatto) {
++        super("allergene " + allergene + " presente in " + nomePiatto + " (" + codicePiatto + ")");
++        this.allergene = allergene;
++        this.codicePiatto = codicePiatto;
++    }
++
++    /** L'allergene in conflitto, normalizzato. */
++    public String allergene() {
++        return allergene;
++    }
++
++    public String codicePiatto() {
++        return codicePiatto;
++    }
++}
+diff --git a/src/main/java/it/brigata/sandbox/ordini/OrdineService.java b/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
+index 594c1f6..febcf65 100644
+--- a/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
++++ b/src/main/java/it/brigata/sandbox/ordini/OrdineService.java
+@@ -1,10 +1,16 @@
+ package it.brigata.sandbox.ordini;
+ 
+ import it.brigata.sandbox.magazzino.Magazzino;
++import it.brigata.sandbox.menu.Allergeni;
+ import it.brigata.sandbox.menu.Menu;
+ import it.brigata.sandbox.menu.Piatto;
++import java.util.ArrayList;
++import java.util.Collection;
+ import java.util.HashMap;
++import java.util.List;
+ import java.util.Map;
++import java.util.Set;
++import java.util.TreeSet;
+ 
+ /** Apre gli ordini e vi aggiunge piatti, prelevando le porzioni dal magazzino. */
+ public class OrdineService {
+@@ -12,6 +18,7 @@ public class OrdineService {
+     private final Menu menu;
+     private final Magazzino magazzino;
+     private final Map<Integer, Ordine> aperti = new HashMap<>();
++    private final Map<Integer, Set<String>> dichiarati = new HashMap<>();
+ 
+     public OrdineService(Menu menu, Magazzino magazzino) {
+         this.menu = menu;
+@@ -34,6 +41,11 @@ public class OrdineService {
+         }
+         Piatto p = menu.trova(codicePiatto)
+                 .orElseThrow(() -> new IllegalArgumentException("piatto sconosciuto: " + codicePiatto));
++        Set<String> conflitti = new TreeSet<>(Allergeni.normalizza(p.allergeni()));
++        conflitti.retainAll(dichiarati.getOrDefault(tavolo, Set.of()));
++        if (!conflitti.isEmpty()) {
++            throw new AllergeneException(conflitti.iterator().next(), p.codice(), p.nome());
++        }
+         magazzino.preleva(p.codice(), quantita);
+         o.aggiungi(new RigaOrdine(p, quantita));
+         return o;
+@@ -45,6 +57,28 @@ public class OrdineService {
+         if (o == null) {
+             throw new IllegalStateException("tavolo non aperto: " + tavolo);
+         }
++        dichiarati.remove(tavolo);
+         return o;
+     }
++
++    /** Dichiara gli allergeni del tavolo, al posto della dichiarazione precedente. */
++    public void dichiaraAllergeni(int tavolo, Collection<String> allergeni) {
++        if (!aperti.containsKey(tavolo)) {
++            throw new IllegalStateException("tavolo non aperto: " + tavolo);
++        }
++        dichiarati.put(tavolo, Allergeni.normalizza(allergeni));
++    }
++
++    /** Allergeni presenti nei piatti ordinati dal tavolo, in ordine alfabetico e senza duplicati. */
++    public List<String> allergeniDelTavolo(int tavolo) {
++        Ordine o = aperti.get(tavolo);
++        if (o == null) {
++            throw new IllegalStateException("tavolo non aperto: " + tavolo);
++        }
++        Set<String> presenti = new TreeSet<>();
++        for (RigaOrdine r : o.righe()) {
++            presenti.addAll(Allergeni.normalizza(r.piatto().allergeni()));
++        }
++        return new ArrayList<>(presenti);
++    }
+ }
