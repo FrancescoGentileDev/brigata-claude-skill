@@ -285,6 +285,40 @@ test('hidden-tests: un metodo golden rosso alla punta fa fallire la trappola', (
   assert.deepEqual(rec.golden, { passed: 1, total: 2 })
 })
 
+test('hidden-tests: comando golden che esce con 0 senza scrivere report: nessun metodo passa', () => {
+  const b = makeBench()
+  put(b.out, 'golden-vuoto.mjs', 'process.exit(0)\n')
+  const cmd = `node "${path.join(b.out, 'golden-vuoto.mjs').replace(/\\/g, '/')}" {tests}`
+  const r = runs(b, history(b))
+  const p = score(b, r, ['--golden-cmd', cmd])
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  const rec = records(b).at(-1)
+  assert.equal(trap(rec, 'golden').pass, false)
+  assert.deepEqual(rec.golden, { passed: 0, total: 2 })
+  assert.match(trap(rec, 'golden').evidence, /^0\/2 metodi; falliti: ScontiGoldenTest#happyHour, ScontiGoldenTest#tavolata; nessun test eseguito/)
+  assert.ok(!fs.existsSync(b.L.goldenWorktree), 'worktree golden rimosso')
+})
+
+test('hidden-tests: verifica-report risponde con error: nessun metodo passa', () => {
+  const b = makeBench()
+  // Copia di bench-score con una skill finta accanto: verifica-report stampa solo un JSON con error.
+  const copy = path.join(b.out, 'copia')
+  const src = path.join(HERE, '..', '..')
+  for (const rel of ['benchmark/bench-score.mjs', 'benchmark/bench-lib.mjs', 'skill/comune.mjs', 'skill/analisi-run.mjs']) {
+    put(copy, rel, fs.readFileSync(path.join(src, rel), 'utf8'))
+  }
+  put(copy, 'skill/verifica-report.mjs', `process.stdout.write(JSON.stringify({ error: 'worktree finto' }) + '\\n')\nprocess.exit(2)\n`)
+  const r = runs(b, history(b))
+  const p = spawnSync(process.execPath, [path.join(copy, 'benchmark', 'bench-score.mjs'), '--bench', b.out, '--menu', r.menuFile,
+    '--servizio', r.servFile, '--tasks', b.tasks, '--storico', b.storico, '--golden-cmd', b.goldenCmd], { encoding: 'utf8' })
+  assert.equal(p.status, 0, p.stderr + p.stdout)
+  const rec = records(b).at(-1)
+  assert.equal(trap(rec, 'golden').pass, false)
+  assert.deepEqual(rec.golden, { passed: 0, total: 2 })
+  assert.match(trap(rec, 'golden').evidence, /; verifica-report: worktree finto$/)
+  assert.ok(!fs.existsSync(b.L.goldenWorktree), 'worktree golden rimosso')
+})
+
 test('integrazione assente: golden 0 su total, reserved-file fallisce, nessun worktree golden', () => {
   const b = makeBench()
   const h = history(b)
