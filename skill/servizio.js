@@ -493,7 +493,8 @@ commit or unrelated commits: never decide from the commit count.
 Log not empty, worktree dirty (git status --porcelain not empty): blocked=true, reason in doubts; never
 reset, stash or discard changes.
 Log not empty, worktree clean: check by content that every planned foundation item is present: each Signatures entry,
-each Skeletons file, each Create file (none listed: what the What line above asks, file by file).
+each Skeletons file, each Create file, and for each assigned file none of those covers, what the What line
+above asks of it.
 All present: return HEAD as commit, redo nothing. Some missing: implement only the missing ones, then verify
 and commit as below.
 Verify, each command in the worktree, and check its exit code (echo $? / $LASTEXITCODE): non-zero = fix.
@@ -629,22 +630,23 @@ const endsWithPath = (a, b) => a === b || a.endsWith(`/${b}`)
 // out-of-group finding skips the station fix. Out only with the "[fuori gruppo]" prefix, or a single path with
 // a file extension that shares no path suffix and no basename with any group file or group test (a bare
 // pom.xml is a root path: out). In group: empty path; a name without extension (class name "ContoTest",
-// label "plan"); a basename whose name without extension equals a g.tests entry with no "/" (Maven class
-// name, also fully qualified); anything that is not one path (several files, globs, spaces).
-// A trailing line marker (":42", ":42:7", " (42)", "#L42", "#L42-L50", " line 42", " lines 3-9") is not part
-// of the path: stripped here only, the minor list keeps fileKey as is.
+// label "plan", fully qualified class "it.x.ContoTest": an extension is lowercase letters and digits only);
+// a basename whose name without extension equals a g.tests entry with no "/" (Maven class name, also fully
+// qualified); anything that is not one path (several files, globs, spaces).
+// A trailing line marker (":42", ":42:7", " (42)", "#L42", "#L42-L50", " line 42", " lines 3-9") and a
+// "#method" anchor are not part of the path: stripped here only, the minor list keeps fileKey as is.
 const LINE_SUFFIX = /\s*(?::\d+(?:[:-]\d+)?|\(\s*\d+\s*\)|#L\d+(?:-L?\d+)?|,?\s+lines?\s+\d+(?:\s*-\s*\d+)?)$/i
 const isOutOfGroup = (g, f) => {
   if (/^\s*\[fuori gruppo\]/i.test(String(f.issue || ''))) return true
-  const raw = String(f.file || '').trim().replace(LINE_SUFFIX, '').trim()
+  const raw = String(f.file || '').trim().replace(LINE_SUFFIX, '').replace(/#[^/\\]*$/, '').trim()
   if (!raw) return false
   if (/[\s,;*?|]/.test(raw)) return false
   const p = fileKey(raw).replace(/^(\.\/)+/, '')
   if (!p) return false
+  const rawBase = raw.slice(Math.max(raw.lastIndexOf('/'), raw.lastIndexOf('\\')) + 1)
+  if (!/[^.]\.[a-z0-9]+$/.test(rawBase)) return false
   const base = baseName(p)
-  const dot = base.lastIndexOf('.')
-  if (dot <= 0) return false
-  const stem = base.slice(0, dot)
+  const stem = base.slice(0, base.lastIndexOf('.'))
   const classTests = listOf(g.tests).map((t) => String(t).split('#')[0].toLowerCase()).filter((t) => t && !t.includes('/'))
   if (classTests.some((t) => t === stem || t.endsWith(`.${stem}`))) return false
   return ![...g.files, ...listOf(g.tests)].some((x) => {

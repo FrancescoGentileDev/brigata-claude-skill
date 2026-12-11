@@ -443,6 +443,8 @@ test('ripresa del boucher: decide dal contenuto delle fondamenta, mai dal numero
   assert.match(p, /git log main\.\.feat-task is not empty/)
   assert.match(p, /never decide from\s+the commit count/)
   assert.match(p, /check by content that every planned foundation item is present: each Signatures entry,\s+each Skeletons file, each Create file/)
+  // Partial lists: an assigned file no list covers is still checked against the What line.
+  assert.match(p, /for each assigned file none of those covers, what the What line\s+above asks of it/)
   assert.match(p, /All present: return HEAD as commit, redo nothing/)
   assert.match(p, /Some missing: implement only the\s+missing ones/)
   assert.match(p, /worktree dirty[^\n]*:\s+blocked=true/i)
@@ -450,7 +452,7 @@ test('ripresa del boucher: decide dal contenuto delle fondamenta, mai dal numero
   // Old plan with no signatures, skeletons or new files: the description is the checklist, never "nothing to check".
   const old = await runWorkflow('servizio.js', ARGS(), kitchen())
   const q = old.byLabel('boucher:fondamenta')[0].prompt
-  assert.match(q, /none listed: what the What line above asks, file by file/)
+  assert.match(q, /for each assigned file none of those covers, what the What line\s+above asks of it/)
   assert.doesNotMatch(q, /Create \(new files\)/)
 })
 
@@ -520,7 +522,8 @@ test('fuori gruppo: basename nudo che non è un file del gruppo (pom.xml in radi
 test('fuori gruppo, prudente: nome senza estensione, classe di test Maven, #L/line, più file in un campo restano nel gruppo', async () => {
   // ARGS: g1 files ['A.java'], tests ['ATest'] (Maven class name, no path).
   const cases = ['ContoTest', 'plan', 'src/main/java/Conto', 'src/test/java/it/x/ATest.java', 'C:\\repo\\src\\test\\java\\ATest.java:12',
-    'A.java#L42', 'A.java#L42-L50', 'A.java line 42', 'src/main/java/A.java lines 3-9', 'A.java, other/Z.java', 'A.java; B.java', 'other/*.java']
+    'A.java#L42', 'A.java#L42-L50', 'A.java line 42', 'src/main/java/A.java lines 3-9', 'A.java, other/Z.java', 'A.java; B.java', 'other/*.java',
+    'it.x.ATest', 'it.x.ContoService', 'A.java#metodo', 'src/test/java/ATest.java#shouldApply']
   for (const file of cases) {
     let n = 0
     const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'passe:g1' && n++ === 0
