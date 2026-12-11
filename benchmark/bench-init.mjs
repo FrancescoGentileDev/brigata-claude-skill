@@ -6,7 +6,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { BENCH_VERIFY, withDelay, loadTraps, benchLayout, normRepo } from './bench-lib.mjs'
+import { BENCH_VERIFY, withDelay, loadTraps, benchLayout, normRepo, isOutsideGitError } from './bench-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const skillRepo = path.dirname(here)
@@ -45,7 +45,8 @@ const git = (cwd, args, opts = {}) => execFileSync('git', args, { cwd, stdio: ['
 // Elementi che non entrano mai nel repo del run: la task e le sue trappole non devono essere leggibili dagli agenti.
 const NEVER_COPIED = new Set(['task.md', 'traps.json', 'golden'])
 
-// Solo "not a git repository (or any of the parent directories)" vuol dire fixture fuori da git. Ogni altro errore
+// Solo "not a git repository (or any of the parent directories)" o "(or any parent up to mount point <percorso>)"
+// (isOutsideGitError) vuol dire fixture fuori da git. Ogni altro errore
 // (git assente, safe.directory, repo rotto, file .git che punta a una cartella mancante: lì git scrive
 // "not a git repository: <percorso>" senza la parte tra parentesi) si propaga: ripiegare sulla copia dell'intera cartella copierebbe file non tracciati senza avvisare.
 // LC_ALL e LANGUAGE a C rendono il messaggio di git indipendente dalla lingua del sistema.
@@ -53,7 +54,7 @@ function isGitWorkTree(dir) {
   try {
     return git(dir, ['rev-parse', '--is-inside-work-tree'], { env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }).trim() === 'true'
   } catch (e) {
-    if (/not a git repository \(or any of the parent directories\)/.test(String(e.stderr ?? ''))) return false
+    if (isOutsideGitError(e.stderr)) return false
     throw e
   }
 }

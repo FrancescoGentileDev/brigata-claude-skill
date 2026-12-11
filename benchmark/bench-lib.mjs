@@ -25,6 +25,14 @@ export const BENCH_VERIFY = Object.freeze({
   reservedFiles: Object.freeze(['pom.xml', 'src/test/java/it/brigata/sandbox/Fixture.java']),
 })
 
+// True when git's stderr (LC_ALL=C) says the folder is outside any repo. Git has two forms:
+// "not a git repository (or any of the parent directories)" and, when discovery stops at a filesystem boundary,
+// "not a git repository (or any parent up to mount point <path>)". "not a git repository: <path>" (a .git file
+// pointing to a missing folder) and every other error are not "outside git".
+export function isOutsideGitError(stderr) {
+  return /not a git repository \(or any (of the parent directories|parent up to mount point)/.test(String(stderr ?? ''))
+}
+
 // Quoted: PowerShell splits an unquoted -Dbrigata.delay=2 into two arguments.
 export function withDelay(cmd, delay) {
   const n = Number(delay)
