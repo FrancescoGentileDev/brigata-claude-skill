@@ -1,0 +1,247 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { REQUIRED_KEYS, groupNames, preflight } from '../preflight.mjs'
+import { loadCheckPlan } from '../comune.mjs'
+import { runWorkflow, ROOT } from './_harness.mjs'
+
+const PREFLIGHT = path.join(ROOT, 'preflight.mjs')
+const g = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+const fwd = (p) => p.replace(/\\/g, '/')
+
+// Temp git repo: branch main (= baseBranch), task branch `feat` in its own worktree, a skill dir, a worktree root.
+function mkEnv() {
+  const tmp = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'preflight-'))
+  const repo = fwd(path.join(tmp, 'repo'))
+  fs.mkdirSync(repo)
+  g(repo, 'init', '-q', '-b', 'main')
+  g(repo, 'config', 'user.email', 't@t.t')
+  g(repo, 'config', 'user.name', 't')
+  g(repo, 'config', 'commit.gpgsign', 'false')
+  fs.mkdirSync(path.join(repo, 'src'))
+  for (const f of ['src/A.js', 'src/B.js', 'src/C.js']) fs.writeFileSync(path.join(repo, f), 'x\n')
+  g(repo, 'add', '-A')
+  g(repo, 'commit', '-q', '-m', 'init')
+  const taskWorktree = fwd(path.join(tmp, 'tw'))
+  g(repo, 'worktree', 'add', '-q', taskWorktree, '-b', 'feat')
+  const skillDir = fwd(path.join(tmp, 'skill'))
+  fs.mkdirSync(skillDir)
+  fs.writeFileSync(path.join(skillDir, 'verifica-report.mjs'), '')
+  const worktreeRoot = fwd(path.join(tmp, 'wt'))
+  fs.mkdirSync(worktreeRoot)
+  const taskDir = fwd(path.join(tmp, 'run'))
+  fs.mkdirSync(taskDir)
+  const args = {
+    repo, taskName: 't', taskDir, baseBranch: 'main', taskWorktree, taskBranch: 'feat',
+    worktreeRoot, worktreePrefix: 'P', skillDir,
+    verifyGroup: 'T {tests}', verifyFull: 'T', verifyCompile: 'C',
+    plan: {
+      foundations: { files: [], description: 'd' },
+      groups: [
+        { id: 'g1', title: 'G1', files: ['src/A.js'], tests: [], station: 'partie', rationale: 'r' },
+        { id: 'g2', title: 'G2', files: ['src/B.js'], tests: [], station: 'partie', rationale: 'r' },
+      ],
+    },
+  }
+  return { tmp, args, done: () => { try { g(repo, 'worktree', 'prune') } catch {} fs.rmSync(tmp, { recursive: true, force: true }) } }
+}
+const withEnv = (fn) => async () => { const env = mkEnv(); try { await fn(env) } finally { env.done() } }
+
+test('ambiente valido: nessun errore', withEnv(({ args }) => {
+  const r = preflight(args)
+  assert.deepEqual(r.errors, [])
+  assert.deepEqual(r.warnings, [])
+}))
+
+test('REQUIRED_KEYS uguale al letterale di servizio.js', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'servizio.js'), 'utf8')
+  const m = /for \(const k of (\[[^\]]*\])\) \{/.exec(src)
+  assert.ok(m)
+  assert.deepEqual(new Function(`return ${m[1]}`)(), REQUIRED_KEYS)
+})
+
+test('chiave mancante: errore e exit 1 dalla CLI', withEnv(({ args, tmp }) => {
+  delete args.taskBranch
+  assert.deepEqual(preflight(args).errors, ['arg mancante: taskBranch'])
+  const f = path.join(tmp, 'args.json')
+  fs.writeFileSync(f, JSON.stringify(args))
+  const r = spawnSync(process.execPath, [PREFLIGHT, '--args', f], { encoding: 'utf8' })
+  assert.equal(r.status, 1)
+  assert.deepEqual(JSON.parse(r.stdout).errors, ['arg mancante: taskBranch'])
+}))
+
+test('CLI: exit 0 senza errori, exit 2 senza --args o con file illeggibile', withEnv(({ args, tmp }) => {
+  const f = path.join(tmp, 'args.json')
+  fs.writeFileSync(f, JSON.stringify(args))
+  const ok = spawnSync(process.execPath, [PREFLIGHT, '--args', f], { encoding: 'utf8' })
+  assert.equal(ok.status, 0)
+  assert.deepEqual(JSON.parse(ok.stdout), { errors: [], warnings: [] })
+  assert.equal(spawnSync(process.execPath, [PREFLIGHT], { encoding: 'utf8' }).status, 2)
+  assert.equal(spawnSync(process.execPath, [PREFLIGHT, '--args', path.join(tmp, 'non-esiste.json')], { encoding: 'utf8' }).status, 2)
+}))
+
+test('skillDir relativo e verifica-report.mjs assente', withEnv(({ args }) => {
+  assert.ok(preflight({ ...args, skillDir: 'skill' }).errors.includes('skillDir non assoluto: skill'))
+  const empty = fwd(path.join(args.worktreeRoot, 'vuota'))
+  fs.mkdirSync(empty)
+  assert.ok(preflight({ ...args, skillDir: empty }).errors.includes(`verifica-report.mjs assente in skillDir: ${empty}`))
+}))
+
+test('file in due gruppi: errore di checkPlan', withEnv(({ args }) => {
+  args.plan.groups[1].files = ['src/A.js']
+  assert.ok(preflight(args).errors.includes('file in più gruppi: src/A.js (g1, g2)'))
+}))
+
+test('reservedFiles degli args arrivano a checkPlan', withEnv(({ args }) => {
+  args.reservedFiles = ['src/B.js']
+  assert.ok(preflight(args).errors.some((e) => e.startsWith('file riservato: src/B.js')))
+}))
+
+test('file del piano assente sul taskBranch, anche se esiste sul disco', withEnv(({ args }) => {
+  args.plan.groups[0].files = ['src/Manca.js']
+  fs.writeFileSync(path.join(args.repo, 'src', 'Manca.js'), 'x')
+  assert.ok(preflight(args).errors.includes('file assente su feat: src/Manca.js'))
+}))
+
+test('file con maiuscole diverse non conta come presente', withEnv(({ args }) => {
+  args.plan.groups[0].files = ['src/a.js']
+  assert.ok(preflight(args).errors.includes('file assente su feat: src/a.js'))
+}))
+
+test('newFiles: assente va bene, già presente è errore', withEnv(({ args }) => {
+  args.plan.groups[0].files = ['src/A.js', 'src/Nuovo.js']
+  args.plan.groups[0].newFiles = ['src/Nuovo.js']
+  assert.deepEqual(preflight(args).errors, [])
+  args.plan.groups[1].newFiles = ['src/B.js']
+  assert.ok(preflight(args).errors.includes('file nuovo già presente su feat: src/B.js'))
+}))
+
+test('branch assente: base e task', withEnv(({ args }) => {
+  assert.ok(preflight({ ...args, baseBranch: 'nope' }).errors.includes('branch assente: nope'))
+  const r = preflight({ ...args, taskBranch: 'nope2' })
+  assert.ok(r.errors.includes('branch assente: nope2'))
+  assert.ok(r.errors.includes(`taskWorktree non è un worktree di nope2: ${args.taskWorktree}`))
+}))
+
+test('taskWorktree su un altro branch o su un altro percorso', withEnv(({ args }) => {
+  const other = fwd(path.join(args.worktreeRoot, 'altro'))
+  g(args.repo, 'worktree', 'add', '-q', other, '-b', 'altro')
+  const e = preflight({ ...args, taskWorktree: other }).errors
+  assert.ok(e.includes(`taskWorktree non è un worktree di feat: ${other}`))
+  const nope = fwd(path.join(args.worktreeRoot, 'nessuno'))
+  assert.ok(preflight({ ...args, taskWorktree: nope }).errors.includes(`taskWorktree non è un worktree di feat: ${nope}`))
+}))
+
+test('taskWorktree scritto con backslash: stesso worktree', withEnv(({ args }) => {
+  const alt = args.taskWorktree.replace(/\//g, '\\')
+  assert.ok(!preflight({ ...args, taskWorktree: alt }).errors.some((e) => e.startsWith('taskWorktree')))
+}))
+
+test('branch di gruppo esistente: errore; con --resume warning riuso', withEnv(({ args }) => {
+  g(args.repo, 'branch', 'feat-g1')
+  assert.deepEqual(preflight(args).errors, ['branch di gruppo già presente: feat-g1'])
+  const r = preflight(args, { resume: true })
+  assert.deepEqual(r.errors, [])
+  assert.ok(r.warnings.includes('riuso: feat-g1'))
+}))
+
+test('cartella di gruppo esistente: errore; con --resume warning riuso', withEnv(({ args }) => {
+  const dir = `${args.worktreeRoot}/P-g2`
+  fs.mkdirSync(dir)
+  assert.deepEqual(preflight(args).errors, [`cartella di gruppo già presente: ${dir}`])
+  const r = preflight(args, { resume: true })
+  assert.deepEqual(r.errors, [])
+  assert.ok(r.warnings.includes(`riuso: ${dir}`))
+}))
+
+test('worktreeRoot non scrivibile: è un file', withEnv(({ args }) => {
+  const f = fwd(path.join(args.worktreeRoot, 'file.txt'))
+  fs.writeFileSync(f, 'x')
+  assert.ok(preflight({ ...args, worktreeRoot: f }).errors.includes(`worktreeRoot non scrivibile: ${f}`))
+}))
+
+test('worktreeRoot inesistente ma creabile: nessun errore', withEnv(({ args }) => {
+  assert.deepEqual(preflight({ ...args, worktreeRoot: `${args.worktreeRoot}/nuova/sotto` }).errors, [])
+}))
+
+test('worktree sporco: warning', withEnv(({ args }) => {
+  fs.writeFileSync(path.join(args.taskWorktree, 'sporco.txt'), 'x')
+  assert.ok(preflight(args).warnings.includes('taskWorktree con modifiche non committate'))
+}))
+
+test('taskBranch che non contiene baseBranch: warning', withEnv(({ args }) => {
+  g(args.repo, 'checkout', '-q', 'main')
+  fs.writeFileSync(path.join(args.repo, 'nuovo.txt'), 'x')
+  g(args.repo, 'add', '-A')
+  g(args.repo, 'commit', '-q', '-m', 'avanti')
+  assert.ok(preflight(args).warnings.includes('taskBranch non contiene baseBranch'))
+}))
+
+test('verifyGroup assente o senza {tests}', withEnv(({ args }) => {
+  const noGroup = { ...args }
+  delete noGroup.verifyGroup
+  assert.ok(preflight(noGroup).warnings.includes('verifyGroup assente: commis in prosa'))
+  const plain = { ...args, verifyGroup: 'T' }
+  assert.ok(!preflight(plain).warnings.some((w) => w.startsWith('verifyGroup senza')), 'nessun test nel piano')
+  args.plan.groups[0].tests = ['ATest']
+  assert.ok(preflight({ ...args, verifyGroup: 'T' }).warnings.includes('verifyGroup senza {tests}: ogni gruppo lancia il comando completo'))
+}))
+
+const TASK_MD = (entries) => `# t\n\n## Parallelizzazione\n\n### Fase A\n\nFile: \`src/Z.js\`.\n\n### Fase B\n\n${entries}\n\n## Altro\n`
+const ENTRY = (id, files) => `- **${id}** — titolo\n  File: ${files.map((f) => `\`${f}\``).join(', ')}. Test: \`x\`.\n`
+
+test('task.md allineato: nessun warning', withEnv(({ args }) => {
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD(ENTRY('g1', ['src/A.js']) + ENTRY('g2', ['src/B.js'])))
+  assert.deepEqual(preflight(args).warnings, [])
+}))
+
+test('task.md con un gruppo in meno: warning', withEnv(({ args }) => {
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD(ENTRY('g1', ['src/A.js'])))
+  const w = preflight(args).warnings
+  assert.ok(w.includes('task.md non allineato al piano: gruppi assenti in task.md: g2'), w.join('|'))
+}))
+
+test('task.md con file diversi e gruppo in più: warning', withEnv(({ args }) => {
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), TASK_MD(ENTRY('g1', ['src/X.js']) + ENTRY('g2', ['src/B.js']) + ENTRY('g3', ['src/C.js'])))
+  const w = preflight(args).warnings.find((x) => x.startsWith('task.md non allineato'))
+  assert.ok(w.includes('gruppi di task.md non nel piano: g3'))
+  assert.ok(w.includes('file diversi per g1'))
+}))
+
+test('task.md illeggibile o senza sezione: nessun warning', withEnv(({ args }) => {
+  assert.deepEqual(preflight(args).warnings, [])
+  fs.writeFileSync(path.join(args.taskDir, 'task.md'), '# solo titolo\n')
+  assert.deepEqual(preflight(args).warnings, [])
+}))
+
+test('naming: gruppi uguali a quelli di servizio.js nell\'harness', async () => {
+  const args = {
+    repo: 'REPO', taskName: 'task', taskDir: 'DIR', baseBranch: 'main',
+    taskWorktree: 'TW', taskBranch: 'feat-task', worktreeRoot: 'C:/WR', worktreePrefix: 'BE-task',
+    skillDir: '/SKILL', stack: 'java',
+    plan: {
+      groups: [
+        { id: 'alfa', title: 'A', files: ['src/Alfa.java'], tests: [], complexity: 'standard', station: 'partie', rationale: 'r' },
+        { id: 'beta', title: 'B', files: ['src/Beta.java'], tests: [], complexity: 'standard', station: 'partie', rationale: 'r' },
+      ],
+      integration: { description: 'phase C' },
+    },
+  }
+  const check = loadCheckPlan(path.join(ROOT, 'servizio.js'))(args.plan, {})
+  assert.deepEqual(check.errors, [])
+  const { calls } = await runWorkflow('servizio.js', args, () => null)
+  const names = groupNames(args)
+  assert.equal(names.length, 2)
+  for (const n of names) {
+    const first = calls.find((c) => c.label === `partie:${n.id}`)
+    assert.ok(first, `stazione ${n.id} lanciata`)
+    const m = /worktree add "([^"]+)" -b (\S+)/.exec(first.prompt)
+    assert.ok(m, 'riga worktree add nel prompt')
+    assert.equal(m[1], n.worktree)
+    assert.equal(m[2], n.branch)
+  }
+})
