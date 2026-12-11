@@ -32,6 +32,22 @@ test('errore: id di gruppo duplicato', () => {
   assert.deepEqual(r.errors, ['id di gruppo duplicato: a'])
 })
 
+test('errore: id di gruppo mancante o non valido (finisce in percorsi e comandi)', () => {
+  const bad = ['../x', 'a/b', 'a b', 'a;rm', '"a"', '-a', '.a', '_a', 'a\\b', 'a\n']
+  for (const id of bad) {
+    assert.deepEqual(checkPlan(plan([group(id, ['x.js'])])).errors, [`id di gruppo non valido: ${id}`], JSON.stringify(id))
+  }
+  // Missing ids: reported once each, never also as duplicates.
+  assert.deepEqual(checkPlan(plan([{ title: 't', files: ['x.js'] }, { id: null, files: ['y.js'] }, group('', ['z.js'])])).errors, [
+    'id di gruppo non valido: (mancante)',
+    'id di gruppo non valido: (mancante)',
+    'id di gruppo non valido: (mancante)',
+  ])
+  for (const id of ['a', 'g1', 'G-1', 'a.b_c-d', '9x', 7]) {
+    assert.deepEqual(checkPlan(plan([group(id, ['x.js'])])).errors, [], String(id))
+  }
+})
+
 test('errore: gruppo senza file', () => {
   const r = checkPlan(plan([group('a', []), { id: 'b' }]))
   assert.deepEqual(r.errors, ['gruppo senza file: a', 'gruppo senza file: b'])
@@ -91,10 +107,14 @@ test('errori nell\'ordine di controllo', () => {
       group('a', ['x.js']),
       group('b', []),
       group('c', ['/abs.js'], { tests: ['t'] }),
+      group('../d', ['d.js']),
+      group('../d', ['e.js']),
     ]),
     { reservedFiles: ['r.js'] },
   )
   assert.deepEqual(r.errors, [
+    'id di gruppo non valido: ../d',
+    'id di gruppo non valido: ../d',
     'id di gruppo duplicato: a',
     'gruppo senza file: b',
     'percorso non valido: /abs.js',

@@ -181,6 +181,8 @@ test('fondamenta bloccate: il servizio si ferma prima della Linea', async () => 
   const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'boucher:fondamenta' ? { ...REPORT, blocked: true } : undefined)))
   assert.equal(r.result.stoppedAt, 'Fondamenta')
   assert.equal(r.labels.length, 1)
+  assert.equal(r.result.flowVersion, 2)
+  assert.deepEqual(r.result.planCheck, { errors: [], warnings: [] })
 })
 
 test('agent specializzato che fallisce: ripiego sul subagente di default', async () => {
@@ -429,12 +431,27 @@ test('ripresa: la stazione riusa solo il proprio worktree; worktree estraneo = b
   assert.deepEqual(r.result.notIntegrated, ['g1'])
 })
 
-test('ripresa del boucher: commit delle fondamenta già presente verificato e restituito', async () => {
-  const r = await runWorkflow('servizio.js', ARGS(), kitchen())
+test('ripresa del boucher: decide dal contenuto delle fondamenta, mai dal numero di commit', async () => {
+  const a = ARGS()
+  a.plan.foundations.files = ['F.java', 'G.java']
+  a.plan.foundations.newFiles = ['G.java']
+  a.plan.foundations.signatures = ['public record Sconto(String nome)']
+  a.plan.foundations.skeletons = [{ file: 'F.java', group: 'g1' }]
+  const r = await runWorkflow('servizio.js', a, kitchen())
   const p = r.byLabel('boucher:fondamenta')[0].prompt
+  assert.match(p, /^Create \(new files\): G\.java$/m)
   assert.match(p, /git log main\.\.feat-task is not empty/)
-  assert.match(p, /return HEAD as\s+commit and redo nothing/)
-  assert.match(p, /worktree dirty:\s+blocked=true/)
+  assert.match(p, /never decide from\s+the commit count/)
+  assert.match(p, /check by content that every planned foundation item is present: each Signatures entry,\s+each Skeletons file, each Create file/)
+  assert.match(p, /All present: return HEAD as commit, redo nothing/)
+  assert.match(p, /Some missing: implement only the\s+missing ones/)
+  assert.match(p, /worktree dirty[^\n]*:\s+blocked=true/i)
+  assert.doesNotMatch(p, /check that every assigned file exists/)
+  // Old plan with no signatures, skeletons or new files: the description is the checklist, never "nothing to check".
+  const old = await runWorkflow('servizio.js', ARGS(), kitchen())
+  const q = old.byLabel('boucher:fondamenta')[0].prompt
+  assert.match(q, /none listed: what the What line above asks, file by file/)
+  assert.doesNotMatch(q, /Create \(new files\)/)
 })
 
 test('fuori gruppo: nessuna correzione, in reservedRequests e in outOfGroup', async () => {
@@ -498,6 +515,114 @@ test('fuori gruppo: basename nudo che non è un file del gruppo (pom.xml in radi
     assert.deepEqual(g1.outOfGroup.map((f) => f.request), [request])
     assert.ok(r.byLabel('sous-chef:integrazione')[0].prompt.includes(JSON.stringify(request)), file)
   }
+})
+
+test('fuori gruppo, prudente: nome senza estensione, classe di test Maven, #L/line, più file in un campo restano nel gruppo', async () => {
+  // ARGS: g1 files ['A.java'], tests ['ATest'] (Maven class name, no path).
+  const cases = ['ContoTest', 'plan', 'src/main/java/Conto', 'src/test/java/it/x/ATest.java', 'C:\\repo\\src\\test\\java\\ATest.java:12',
+    'A.java#L42', 'A.java#L42-L50', 'A.java line 42', 'src/main/java/A.java lines 3-9', 'A.java, other/Z.java', 'A.java; B.java', 'other/*.java']
+  for (const file of cases) {
+    let n = 0
+    const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'passe:g1' && n++ === 0
+      ? { verdict: 'da-correggere', findings: [finding(file, 'npe')] }
+      : undefined)))
+    assert.equal(r.byLabel('partie:g1').length, 2, `correzione attesa per "${file}"`)
+    assert.match(r.byLabel('partie:g1')[1].prompt, /Review found/)
+    assert.deepEqual(r.result.groups.find((g) => g.id === 'g1').outOfGroup, [], file)
+  }
+  // Fully qualified Maven test class in g.tests: the file basename matches its last segment.
+  const fq = ARGS()
+  fq.plan.groups[0].tests = ['it.x.ContoTest']
+  let m = 0
+  const q = await runWorkflow('servizio.js', fq, kitchen((l) => (l === 'passe:g1' && m++ === 0
+    ? { verdict: 'da-correggere', findings: [finding('src/test/java/it/x/ContoTest.java', 'weak assert')] }
+    : undefined)))
+  assert.equal(q.byLabel('partie:g1').length, 2)
+})
+
+test('fuori gruppo: solo il prefisso o un percorso singolo con estensione che non è del gruppo, anche con #L o line', async () => {
+  for (const file of ['other/Z.java#L3', 'other/Z.java line 3', 'src/main/java/BTest.java', 'docs/plan.md']) {
+    const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'passe:g1'
+      ? { verdict: 'da-correggere', findings: [finding(file, 'outside')] }
+      : undefined)))
+    assert.equal(r.byLabel('partie:g1').length, 1, `nessuna correzione per "${file}"`)
+    assert.deepEqual(r.result.groups.find((g) => g.id === 'g1').outOfGroup.map((f) => f.file), [file])
+  }
+})
+
+test('richieste senza esito: confronto con reservedOutcomes, log e unhandledRequests', async () => {
+  const req = '[passe:g1] other/Z.java: npe in Z'
+  const over = (outcomes) => (l) => {
+    if (l === 'passe:g1') return { verdict: 'da-correggere', findings: [finding('other/Z.java', 'npe in Z')] }
+    if (l === 'partie:g2') return { ...REPORT, reservedRequests: ['pom: add junit'] }
+    if (l === 'sous-chef:integrazione') {
+      return { mergedBranches: ['feat-task-g1', 'feat-task-g2'], conflicts: [], reservedChanged: [], compilePassed: true, compileDetails: '', reservedOutcomes: outcomes, deviations: [], deferredChecks: [], commit: 'c' }
+    }
+    return undefined
+  }
+  const a = ARGS()
+  a.plan.groups[1].station = 'partie'
+  const r = await runWorkflow('servizio.js', a, kitchen(over([{ request: 'pom: add junit', status: 'applied', reason: '' }])))
+  assert.deepEqual(r.result.unhandledRequests, [req])
+  assert.ok(r.logs.includes('richieste senza esito: 1'))
+  assert.match(r.byLabel('sous-chef:integrazione')[0].prompt, /copy each request string unchanged into reservedOutcomes\[\]\.request/)
+  // Every request answered (trailing spaces ignored): empty list, no log.
+  const ok = await runWorkflow('servizio.js', a, kitchen(over([{ request: `${req} `, status: 'deferred', reason: 'x' }, { request: 'pom: add junit', status: 'applied', reason: '' }])))
+  assert.deepEqual(ok.result.unhandledRequests, [])
+  assert.ok(!ok.logs.some((l) => /richieste senza esito/.test(l)))
+  // No integration report: every request is without outcome.
+  const none = await runWorkflow('servizio.js', a, kitchen((l, p, o) => (l === 'sous-chef:integrazione' ? null : over([])(l, p, o))))
+  assert.deepEqual(none.result.unhandledRequests, ['pom: add junit', req])
+  const green = await runWorkflow('servizio.js', ARGS(), kitchen())
+  assert.deepEqual(green.result.unhandledRequests, [])
+})
+
+test('fuori gruppo di un gruppo rosso: resta in outOfGroup, mai tra le richieste dell\'integrazione', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (/^commis:test:g1:/.test(l)) return RED
+    if (l === 'passe:g1') return { verdict: 'da-correggere', findings: [finding('other/Z.java', 'npe in Z')] }
+    return undefined
+  }))
+  const g1 = r.result.groups.find((g) => g.id === 'g1')
+  assert.equal(g1.status, 'rosso')
+  assert.deepEqual(g1.outOfGroup.map((f) => f.request), ['[passe:g1] other/Z.java: npe in Z'])
+  assert.ok(!r.byLabel('sous-chef:integrazione')[0].prompt.includes('npe in Z'))
+  assert.deepEqual(r.result.unhandledRequests, [])
+})
+
+test('tournant: log del test solo se scritto (log o source run), altrimenti report riusati', async () => {
+  const REUSED = { ...RED, source: 'reports' }
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (/^commis:test:g1:\d$/.test(l) ? REUSED : undefined)))
+  assert.match(r.byLabel('tournant:g1')[0].prompt, /^Last test log: none \(reports reused\)$/m)
+  const withLog = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (/^commis:test:g1:\d$/.test(l) ? { ...REUSED, log: 'L/x.log' } : undefined)))
+  assert.match(withLog.byLabel('tournant:g1')[0].prompt, /^Last test log: L\/x\.log$/m)
+  const prose = ARGS()
+  delete prose.verifyGroup
+  const p = await runWorkflow('servizio.js', prose, kitchen((l) => (/^commis:test:g1:\d$/.test(l) ? RED : undefined)))
+  assert.match(p.byLabel('tournant:g1')[0].prompt, /^Last test log: none \(prose verify\)$/m)
+})
+
+test('firme senza file di fondamenta: nessuna "Phase A API" alle stazioni', async () => {
+  const a = ARGS()
+  a.plan.foundations = { files: [], description: '', complexity: 'standard', signatures: ['public record Sconto(String nome)'] }
+  const r = await runWorkflow('servizio.js', a, kitchen())
+  assert.equal(r.byLabel('boucher:fondamenta').length, 0)
+  assert.doesNotMatch(r.byLabel('partie:g1')[0].prompt, /Phase A API|Sconto/)
+  assert.ok(r.logs.some((l) => /firme delle fondamenta senza file di fase A/.test(l)))
+})
+
+test('cause infra al secondo tentativo: nessuna seconda correzione, nessun tournant', async () => {
+  const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => {
+    if (l === 'commis:test:g1:1') return RED
+    if (l === 'commis:test:g1:2') return INFRA
+    return undefined
+  }))
+  assert.equal(r.byLabel('partie:g1').length, 2, 'una sola correzione della stazione')
+  assert.equal(r.byLabel('commis:test:g1:3').length, 0)
+  assert.equal(r.byLabel('tournant:g1').length, 0)
+  const g1 = r.result.groups.find((g) => g.id === 'g1')
+  assert.equal(g1.status, 'rosso')
+  assert.equal(g1.tests.cause, 'infra')
 })
 
 test('più giri di review: reviews[] completo, review = ultima, minori da ogni giro', async () => {

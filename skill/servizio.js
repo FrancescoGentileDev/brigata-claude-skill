@@ -96,9 +96,16 @@ function checkPlan(plan, opts = {}) {
   const maxFiles = opts.maxFiles || {}
 
   // Errors, in check order.
+  // The id goes unquoted into worktree paths, branch names, log files and commis commands: a safe charset only.
+  const missingId = (g) => g.id === undefined || g.id === null || g.id === ''
+  const validId = (g) => !missingId(g) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(g.id))
+  for (const g of groups) {
+    if (!validId(g)) errors.push(`id di gruppo non valido: ${missingId(g) ? '(mancante)' : g.id}`)
+  }
   const seenIds = new Set()
   const dupIds = new Set()
   for (const g of groups) {
+    if (!validId(g)) continue
     if (seenIds.has(g.id) && !dupIds.has(g.id)) {
       dupIds.add(g.id)
       errors.push(`id di gruppo duplicato: ${g.id}`)
@@ -472,6 +479,7 @@ if (fnd && fnd.files && fnd.files.length) {
   const fndApi = [
     bullets('Signatures (create exactly these public types, constructors, methods: groups build on them)', listOf(fnd.signatures)),
     bullets('Skeletons (create the file empty; the named group fills it)', listOf(fnd.skeletons).filter(Boolean).map((k) => `${k.file} → group ${k.group}`)),
+    listOf(fnd.newFiles).length ? `Create (new files): ${listOf(fnd.newFiles).join(', ')}` : '',
   ].filter(Boolean).join('\n')
   foundations = await call(
     `Role: boucher of the brigade. Implement phase A (foundations) of task "${A.taskName}".
@@ -480,10 +488,14 @@ Worktree: ${A.taskWorktree} (branch ${A.taskBranch}, already created).
 Assigned files: ${fnd.files.join(', ')}
 What: ${fnd.description}${fndApi ? `\n${fndApi}` : ''}
 Read ${TASK_MD} first: phase A section.
-Resume: if git log ${A.baseBranch}..${A.taskBranch} is not empty and git status --porcelain in the worktree is
-empty, the foundations commit already exists: check that every assigned file exists, then return HEAD as
-commit and redo nothing (a file missing: blocked=true, reason in doubts). Log not empty but worktree dirty:
-blocked=true, reason in doubts; never reset, stash or discard changes.
+Resume: if git log ${A.baseBranch}..${A.taskBranch} is not empty, the branch may hold an earlier foundations
+commit or unrelated commits: never decide from the commit count.
+Log not empty, worktree dirty (git status --porcelain not empty): blocked=true, reason in doubts; never
+reset, stash or discard changes.
+Log not empty, worktree clean: check by content that every planned foundation item is present: each Signatures entry,
+each Skeletons file, each Create file (none listed: what the What line above asks, file by file).
+All present: return HEAD as commit, redo nothing. Some missing: implement only the missing ones, then verify
+and commit as below.
 Verify, each command in the worktree, and check its exit code (echo $? / $LASTEXITCODE): non-zero = fix.
 1. ${verifyCompile}
 2. Existing tests of the touched files: ${A.verifyGroup && A.verifyGroup.includes('{tests}')
@@ -504,7 +516,9 @@ ${COMMON}`,
 const groupWorktree = (g) => `${A.worktreeRoot}/${A.worktreePrefix}-${g.id}`
 const groupBranch = (g) => `${A.taskBranch}-${g.id}`
 // Plan lines a station needs verbatim: phase A API, files to create, test cases. Empty fields print nothing.
-const phaseApi = listOf(fnd && fnd.signatures)
+// Signatures exist only if a boucher ran: with no foundation files nobody creates them.
+const phaseApi = fnd && listOf(fnd.files).length ? listOf(fnd.signatures) : []
+if (fnd && !listOf(fnd.files).length && listOf(fnd.signatures).length) log('firme delle fondamenta senza file di fase A: non passate alle stazioni')
 const groupPlan = (g) => [
   bullets('Phase A API on your base (call only this and existing code, never code another group adds)', phaseApi),
   listOf(g.newFiles).length ? `Create (new files): ${listOf(g.newFiles).join(', ')}` : '',
@@ -611,15 +625,28 @@ ${INTERNAL}`,
 const fileKey = (f) => `/${String(f || '').replace(/\\/g, '/')}`.replace(/^.*?\/(src|test|tests|lib|app)\//, '$1/').replace(/^\//, '').toLowerCase()
 const baseName = (k) => k.slice(k.lastIndexOf('/') + 1)
 const endsWithPath = (a, b) => a === b || a.endsWith(`/${b}`)
-// Out of group (spec 3.4): "[fuori gruppo]" prefix, or a repo path sharing no path suffix and no basename with
-// any group file or group test. A bare basename is a root path: in group only when a group file has that
-// basename (pom.xml, package.json are out). Empty path stays in group. A trailing line marker (":42",
-// ":42:7", " (42)") is not part of the path: stripped here only, the minor list keeps fileKey as is.
-const LINE_SUFFIX = /\s*(?::\d+(?:[:-]\d+)?|\(\s*\d+\s*\))$/
+// Out of group (spec 3.4), conservative: a finding leaves the station only when clearly outside, since an
+// out-of-group finding skips the station fix. Out only with the "[fuori gruppo]" prefix, or a single path with
+// a file extension that shares no path suffix and no basename with any group file or group test (a bare
+// pom.xml is a root path: out). In group: empty path; a name without extension (class name "ContoTest",
+// label "plan"); a basename whose name without extension equals a g.tests entry with no "/" (Maven class
+// name, also fully qualified); anything that is not one path (several files, globs, spaces).
+// A trailing line marker (":42", ":42:7", " (42)", "#L42", "#L42-L50", " line 42", " lines 3-9") is not part
+// of the path: stripped here only, the minor list keeps fileKey as is.
+const LINE_SUFFIX = /\s*(?::\d+(?:[:-]\d+)?|\(\s*\d+\s*\)|#L\d+(?:-L?\d+)?|,?\s+lines?\s+\d+(?:\s*-\s*\d+)?)$/i
 const isOutOfGroup = (g, f) => {
   if (/^\s*\[fuori gruppo\]/i.test(String(f.issue || ''))) return true
-  const p = fileKey(String(f.file || '').trim().replace(LINE_SUFFIX, '')).replace(/^(\.\/)+/, '')
+  const raw = String(f.file || '').trim().replace(LINE_SUFFIX, '').trim()
+  if (!raw) return false
+  if (/[\s,;*?|]/.test(raw)) return false
+  const p = fileKey(raw).replace(/^(\.\/)+/, '')
   if (!p) return false
+  const base = baseName(p)
+  const dot = base.lastIndexOf('.')
+  if (dot <= 0) return false
+  const stem = base.slice(0, dot)
+  const classTests = listOf(g.tests).map((t) => String(t).split('#')[0].toLowerCase()).filter((t) => t && !t.includes('/'))
+  if (classTests.some((t) => t === stem || t.endsWith(`.${stem}`))) return false
   return ![...g.files, ...listOf(g.tests)].some((x) => {
     const k = fileKey(x).replace(/^(\.\/)+/, '')
     return endsWithPath(p, k) || endsWithPath(k, p) || baseName(p) === baseName(k)
@@ -635,7 +662,8 @@ const noteMinorOnly = (g, rv) => {
 // Every fix round returns a new report: doubts and reserved-file requests of earlier rounds must survive.
 const uniq = (xs) => [...new Set(xs)]
 // Review history of a group: every round kept. Serious out-of-group findings never reach a station fix:
-// they become reserved requests for the integration sous-chef and are returned in outOfGroup.
+// they are returned in outOfGroup, and become reserved requests for the integration sous-chef only when the
+// group ends servibile (a red group is not merged: its findings must not change files for it).
 const noteReview = (s, attempt, rv) => {
   if (!rv) return
   s.reviews.push({ attempt, verdict: rv.verdict, findings: rv.findings || [] })
@@ -644,7 +672,6 @@ const noteReview = (s, attempt, rv) => {
     const request = `[passe:${s.g.id}] ${f.file || ''}: ${f.issue}`
     if (s.outOfGroup.some((x) => x.request === request)) continue
     s.outOfGroup.push({ ...f, attempt, request })
-    s.rep = { ...s.rep, reservedRequests: uniq([...((s.rep && s.rep.reservedRequests) || []), request]) }
   }
 }
 // The tournant fixes the group: out-of-group findings are not its job either.
@@ -738,7 +765,11 @@ Fix these issues and only these.`)
       return { ...s, status: 'rosso' }
     }
     const cmd = verifyCmd(s.g.tests, station(s.g.station))
-    const lastLog = (s.tests && s.tests.log) || (isCommand(cmd) && s.lastAttempt !== undefined ? testLog(s.g.id, s.lastAttempt) : 'none (prose verify)')
+    // verifica-report writes the per-attempt log only when it runs the command: reused reports leave no file.
+    const lastLog = (s.tests && s.tests.log)
+      || (!isCommand(cmd) ? 'none (prose verify)'
+        : s.tests && s.tests.source === 'run' && s.lastAttempt !== undefined ? testLog(s.g.id, s.lastAttempt)
+          : 'none (reports reused)')
     const fix = await withSlot(() => call(
       `Role: tournant of the brigade. Rescue a station that failed. Group ${s.g.id} "${s.g.title}",
 task "${A.taskName}", station ${s.g.station || 'partie'}.
@@ -776,10 +807,12 @@ if (notReady.length) log(`NON integrati: ${notReady.map((g) => g.id).join(', ')}
 // ---------- Integrazione ----------
 phase('Integrazione')
 // Intended barrier: merging needs every group finished.
-const reservedRequests = [
-  ...(foundations ? foundations.reservedRequests : []),
-  ...done.flatMap((s) => (s.rep ? s.rep.reservedRequests : [])),
-]
+// Station requests of every group (as before), review findings outside the group only from servibile groups.
+const reservedRequests = uniq([
+  ...listOf(foundations && foundations.reservedRequests),
+  ...done.flatMap((s) => listOf(s.rep && s.rep.reservedRequests)),
+  ...ready.flatMap((s) => listOf(s.outOfGroup).map((f) => f.request)),
+])
 const integration = await call(
   `Role: sous-chef of the brigade. Integrate task "${A.taskName}".
 Task worktree: ${A.taskWorktree} (branch ${A.taskBranch}). Start every command with cd there.
@@ -789,7 +822,8 @@ Task worktree: ${A.taskWorktree} (branch ${A.taskBranch}). Start every command w
    Do not merge: ${notReady.map((g) => `${A.taskBranch}-${g.id}`).join(', ') || '(none)'}.
 2. Apply these reserved-file requests if consistent with the plan: ${JSON.stringify(reservedRequests)}
    One reservedOutcomes entry per request: applied, modified (applied differently: say how), rejected or
-   deferred, with the reason. Requests tagged [passe:<id>] are review findings outside that group's files.
+   deferred, with the reason; copy each request string unchanged into reservedOutcomes[].request.
+   Requests tagged [passe:<id>] are review findings outside that group's files.
    Plan phase C: ${plan.integration ? plan.integration.description : ''}
 3. Run only ${verifyCompile}. Fix compile errors caused by the merge.
    Never run the full suite, package, install, a local app run or any other build: the workflow runs the
@@ -815,6 +849,10 @@ if (notApplied.length) {
   const n = (st) => notApplied.filter((o) => o.status === st).length
   log(`richieste sui file riservati non applicate: ${notApplied.length} (rifiutate ${n('rejected')}, rinviate ${n('deferred')})`)
 }
+// A request with no outcome would vanish silently: diff the requests against the outcomes (trimmed text).
+const answered = new Set(integration ? listOf(integration.reservedOutcomes).filter(Boolean).map((o) => String(o.request || '').trim()) : [])
+const unhandledRequests = reservedRequests.filter((r) => !answered.has(String(r).trim()))
+if (unhandledRequests.length) log(`richieste senza esito: ${unhandledRequests.length}`)
 
 // ---------- Suite, passe finale, garde manger: in parallel; plongeur after the suite ----------
 // Merging is done: the full suite, the final review and the knowledge drafts are independent.
@@ -969,6 +1007,7 @@ return {
   })),
   notIntegrated: notReady.map((g) => g.id),
   integration,
+  unhandledRequests,
   suite,
   suiteFix,
   cleanup,

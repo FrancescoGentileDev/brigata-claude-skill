@@ -340,6 +340,21 @@ test('lenti: nessun verdetto riportato da un giro precedente', async () => {
   ])
 })
 
+test('lenti: NOT CLEAR e null all\'ultimo giro → nessun retry, clear false, la lente null in missingLenses', async () => {
+  const r = await runWorkflow('menu.js', { ...PLAIN(), maxRounds: 2 }, kitchen((l) => {
+    if (l === 'passe:dominio:r1') return NOT_CLEAR
+    if (l === 'passe:confini:r2') return NOT_CLEAR
+    if (l === 'passe:sicurezza:r2') return null
+    return CLEAR
+  }))
+  assert.equal(r.labels.filter((l) => l.endsWith(':retry')).length, 0)
+  assert.equal(r.byLabel('sous-chef:revisione:r1').length, 1)
+  assert.equal(r.byLabel('sous-chef:revisione:r2').length, 0)
+  assert.equal(r.result.rounds.length, 2)
+  assert.equal(r.result.clear, false)
+  assert.deepEqual(r.result.missingLenses, ['sicurezza'])
+})
+
 test('guesses: dalle lenti CLEAR dell\'ultimo giro, con la lente, senza duplicati', async () => {
   const r = await runWorkflow('menu.js', ARGS(), kitchen((l) => {
     if (l === 'passe:confini:r1') return { ...CLEAR, guesses: ['nome della tabella', 'formato data'] }
@@ -380,6 +395,9 @@ test('scrivani: formato C4, righe del piano alla lettera, "none", sovrascrittura
   assert.ok(t.includes('heading exactly "## Parallelizzazione" (level 2, this literal text in every doc language)'))
   assert.ok(t.includes('- **<id>** — <title>. Station: <station>. Complexity: <complexity>.'))
   assert.ok(t.includes('  File: `<file>`, `<file>`. Test: `<test>`, `<test>`.'))
+  assert.ok(t.includes('Literal tokens, never translated: "- **<id>** — ", "  File: " and "Test:"'))
+  assert.match(t, /Bold bullets \("- \*\*"\) only for phase B group ids inside the Parallelization section/)
+  assert.match(t, /phase A and C items, cases, signatures and skeletons are plain "- " bullets, never bold/)
   assert.match(t, /Copy verbatim, one line each: groups\[\]\.cases under their group entry, foundations\.signatures and\nfoundations\.skeletons/)
   assert.match(t, /do not count toward the line cap and are exempt from\n"each fact once"/)
   for (const s of [t, r.byLabel('commis:walkthrough')[0].prompt]) {
