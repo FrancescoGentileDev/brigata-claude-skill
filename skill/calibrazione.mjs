@@ -43,6 +43,7 @@ const repoKey = repoArg ? normRepo(repoArg) : null
 // Missing field (old record) = 1; null (run without result) = no version: matches no flow.
 const flowOf = (r) => (r.flowVersion === undefined ? 1 : r.flowVersion)
 let runs = repoKey ? allRuns.filter((r) => r.repo && normRepo(r.repo) === repoKey) : allRuns
+const repoRuns = runs.length
 let flow = flowArg !== undefined ? Number(flowArg) : null
 const versions = runs.map(flowOf).filter((v) => v !== null)
 if (repoKey && flow === null) {
@@ -50,7 +51,7 @@ if (repoKey && flow === null) {
   if (versions.length) flow = Math.max(...versions)
 }
 if (flow !== null) runs = runs.filter((r) => flowOf(r) === flow)
-if (repoKey && !runs.length) notes.push(`nessun run nello storico per il repo ${repoKey}${flow !== null ? ` con flowVersion ${flow}` : ''}`)
+if (repoKey && !runs.length) notes.push(`nessun run${repoRuns && flow === null ? ' con flowVersion' : ' nello storico'} per il repo ${repoKey}${flow !== null ? ` con flowVersion ${flow}` : ''}`)
 if (!repoKey) notes.push('repo mescolati: usa --repo')
 
 const median = (xs) => {
