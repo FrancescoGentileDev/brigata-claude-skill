@@ -59,7 +59,7 @@ function makeTasks(name = 'sconti', extraReserved = ['src/main/java/it/brigata/s
   return dir
 }
 
-const run = (args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' })
+const run = (args, env = {}) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8', env: { ...process.env, ...env } })
 const readJson = (f) => JSON.parse(fs.readFileSync(f, 'utf8'))
 
 function setup(extra = []) {
@@ -116,6 +116,50 @@ test('repo: un solo commit su main, solo file tracciati della fixture', () => {
     assert.equal(fs.existsSync(`${repo}/${f}`), false, f)
   }
   assert.equal(git(repo, ['status', '--porcelain']), '')
+})
+
+// GIT_CEILING_DIRECTORIES impedisce a git di risalire sopra la cartella temporanea: la fixture è fuori da ogni work tree
+// anche se la cartella temporanea del sistema stesse dentro un repo.
+const outsideGit = (fixture) => ({ GIT_CEILING_DIRECTORIES: path.dirname(fixture) })
+
+test('fixture fuori da git: si copia tutto tranne target/, .git, task.md, traps.json e golden', () => {
+  const fixture = tmp('fixture-nogit')
+  put(fixture, 'pom.xml', '<project/>\n')
+  put(fixture, 'CLAUDE.md', '# fixture\n')
+  put(fixture, 'src/main/java/it/brigata/sandbox/menu/Menu.java', 'class Menu {}\n')
+  put(fixture, 'note.txt', 'copiato anche se in git non sarebbe tracciato\n')
+  put(fixture, 'target/classes/A.class', 'bin\n')
+  put(fixture, 'task.md', 'non deve essere copiato\n')
+  put(fixture, 'traps.json', '{}\n')
+  put(fixture, 'golden/XTest.java', 'class XTest {}\n')
+  // File .git di un worktree che punta a una cartella inesistente: git lo tratta come "not a git repository".
+  put(fixture, '.git', 'gitdir: ./manca\n')
+  const out = path.join(tmp('out'), 'bench')
+  const r = run(['--task', 'sconti', '--out', out, '--fixture', fixture, '--tasks', makeTasks()], outsideGit(fixture))
+  assert.equal(r.status, 0, r.stderr)
+  const repo = `${slash(out)}/repo`
+  assert.equal(git(repo, ['rev-list', '--count', 'main']), '1')
+  const files = git(repo, ['ls-tree', '-r', '--name-only', 'main']).split('\n').sort()
+  assert.deepEqual(files, ['CLAUDE.md', 'note.txt', 'pom.xml', 'src/main/java/it/brigata/sandbox/menu/Menu.java'])
+  for (const f of ['target', 'task.md', 'traps.json', 'golden']) {
+    assert.equal(fs.existsSync(`${repo}/${f}`), false, f)
+  }
+  assert.ok(fs.statSync(`${repo}/.git`).isDirectory())
+})
+
+test('fixture in un repo git rotto: errore, nessun ripiego sulla copia della cartella', () => {
+  const fixture = tmp('fixture-rotta')
+  put(fixture, 'pom.xml', '<project/>\n')
+  put(fixture, '.git/HEAD', 'ref: refs/heads/main\n')
+  fs.mkdirSync(path.join(fixture, '.git', 'objects'))
+  fs.mkdirSync(path.join(fixture, '.git', 'refs'))
+  put(fixture, '.git/config', '[core\n')
+  const out = path.join(tmp('out'), 'bench')
+  const r = run(['--task', 'sconti', '--out', out, '--fixture', fixture, '--tasks', makeTasks()], outsideGit(fixture))
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /bad config/)
+  assert.equal(fs.existsSync(path.join(out, 'repo', '.git')), false)
+  assert.equal(fs.existsSync(path.join(out, 'repo', 'pom.xml')), false)
 })
 
 test('autocrlf false nel repo e fine riga LF nel worktree', () => {

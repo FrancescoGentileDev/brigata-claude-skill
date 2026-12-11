@@ -43,11 +43,15 @@ const git = (cwd, args, opts = {}) => execFileSync('git', args, { cwd, stdio: ['
 // Elementi che non entrano mai nel repo del run: la task e le sue trappole non devono essere leggibili dagli agenti.
 const NEVER_COPIED = new Set(['task.md', 'traps.json', 'golden'])
 
+// Solo "not a git repository" vuol dire fixture fuori da git. Ogni altro errore (git assente, safe.directory,
+// repo rotto) si propaga: ripiegare sulla copia dell'intera cartella copierebbe file non tracciati senza avvisare.
+// LC_ALL e LANGUAGE a C rendono il messaggio di git indipendente dalla lingua del sistema.
 function isGitWorkTree(dir) {
   try {
-    return git(dir, ['rev-parse', '--is-inside-work-tree']).trim() === 'true'
-  } catch {
-    return false
+    return git(dir, ['rev-parse', '--is-inside-work-tree'], { env: { ...process.env, LC_ALL: 'C', LANGUAGE: 'C' } }).trim() === 'true'
+  } catch (e) {
+    if (/not a git repository/.test(String(e.stderr ?? ''))) return false
+    throw e
   }
 }
 
@@ -60,7 +64,9 @@ function listFixtureFiles(fixture) {
   const out = []
   const walk = (rel) => {
     for (const e of fs.readdirSync(path.join(fixture, rel), { withFileTypes: true })) {
-      if (e.isDirectory() && e.name === 'target') continue
+      // target/ è output di build; .git (cartella o file di un worktree) non deve mai finire nel repo del run,
+      // che ha una storia propria.
+      if (e.name === '.git' || (e.isDirectory() && e.name === 'target')) continue
       const r = rel ? `${rel}/${e.name}` : e.name
       if (e.isDirectory()) walk(r)
       else if (e.isFile()) out.push(r)
