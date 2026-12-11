@@ -316,7 +316,9 @@ const withSlot = async (fn) => {
 const testLog = (id, attempt) => `${A.taskDir}/log/verifica-${id}-${attempt}.log`
 const COPY_REPORT = `Its JSON has a "report" key: copy the \`report\` key unchanged as your result (passed, tests, failures,
 errors, compileError, source, details, cause, log).
-No "report" key but "error" key, or not JSON: passed = false, details = the output.
+Exit code 2 (usage error, or wrong worktree with --branch): JSON with "error", no "report" and no "cause".
+Do not copy anything: passed = false, tests = 0, failures = 0, errors = 0, compileError = false, details = [error].
+Not JSON: passed = false, details = the output.
 Otherwise copy passed, totals.tests → tests, totals.failures → failures, totals.errors → errors,
 compileError, source, cause, log; details = each failed[] as "case: message", plus errorLines if present.
 Never rerun or retry.`
