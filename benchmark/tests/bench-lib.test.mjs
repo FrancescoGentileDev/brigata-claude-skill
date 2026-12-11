@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
-  TRAP_KINDS, GOLDEN_TRAP_ID, BENCH_VERIFY, withDelay, validateTraps, loadTraps, benchLayout, normRepo,
+  TRAP_KINDS, GOLDEN_TRAP_ID, BENCH_VERIFY, withDelay, validateTraps, loadTraps, benchLayout, normRepo, isOutsideGitError,
 } from '../bench-lib.mjs'
 
 // A valid traps.json with one trap per kind.
@@ -205,4 +205,14 @@ test('benchLayout: out relativo risolto dalla cartella corrente', () => {
   const l = benchLayout('rel-bench', 'allergeni')
   assert.equal(l.out, path.resolve('rel-bench').replace(/\\/g, '/'))
   assert.ok(!l.repo.includes('\\'))
+})
+
+test('isOutsideGitError: entrambe le forme di "fuori da git", il gitfile rotto e gli altri errori no', () => {
+  assert.equal(isOutsideGitError('fatal: not a git repository (or any of the parent directories): .git\n'), true)
+  // Discovery stopped at a filesystem boundary (separate /home, tmpfs /tmp) without GIT_DISCOVERY_ACROSS_FILESYSTEM.
+  assert.equal(isOutsideGitError('fatal: not a git repository (or any parent up to mount point /home)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n'), true)
+  assert.equal(isOutsideGitError('fatal: not a git repository: /x/fixture/manca\n'), false)
+  assert.equal(isOutsideGitError('fatal: bad config line 1 in file .git/config\n'), false)
+  assert.equal(isOutsideGitError(''), false)
+  assert.equal(isOutsideGitError(undefined), false)
 })

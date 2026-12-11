@@ -96,6 +96,13 @@ test('--out dentro il repo della skill: errore', () => {
   assert.equal(fs.existsSync(out), false)
 })
 
+test('--out dentro il repo della skill con maiuscole diverse: errore (percorsi non sensibili alle maiuscole su Windows)', { skip: process.platform !== 'win32' && 'solo Windows' }, () => {
+  const out = path.join(skillRepo, 'benchmark', `bench-test-${process.pid}`).toUpperCase()
+  const r = run(['--task', 'sconti', '--out', out, '--fixture', makeFixture(), '--tasks', makeTasks()])
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /--out è dentro il repo della skill: /)
+})
+
 test('task sconosciuta: errore', () => {
   const out = path.join(tmp('o'), 'b')
   const r = run(['--task', 'inesistente', '--out', out, '--fixture', makeFixture(), '--tasks', makeTasks()])
@@ -132,8 +139,8 @@ test('fixture fuori da git: si copia tutto tranne target/, .git, task.md, traps.
   put(fixture, 'task.md', 'non deve essere copiato\n')
   put(fixture, 'traps.json', '{}\n')
   put(fixture, 'golden/XTest.java', 'class XTest {}\n')
-  // File .git di un worktree che punta a una cartella inesistente: git lo tratta come "not a git repository".
-  put(fixture, '.git', 'gitdir: ./manca\n')
+  // Cartella .git non valida: git la salta e non trova nessun repo sopra (GIT_CEILING_DIRECTORIES).
+  put(fixture, '.git/nota.txt', 'non e un repo\n')
   const out = path.join(tmp('out'), 'bench')
   const r = run(['--task', 'sconti', '--out', out, '--fixture', fixture, '--tasks', makeTasks()], outsideGit(fixture))
   assert.equal(r.status, 0, r.stderr)
@@ -160,6 +167,49 @@ test('fixture in un repo git rotto: errore, nessun ripiego sulla copia della car
   assert.match(r.stderr, /bad config/)
   assert.equal(fs.existsSync(path.join(out, 'repo', '.git')), false)
   assert.equal(fs.existsSync(path.join(out, 'repo', 'pom.xml')), false)
+})
+
+test('fixture con .git che punta a una cartella mancante: errore, nessun ripiego sulla copia', () => {
+  const fixture = tmp('fixture-gitfile')
+  put(fixture, 'pom.xml', '<project/>\n')
+  put(fixture, '.git', 'gitdir: ./manca\n')
+  const out = path.join(tmp('out'), 'bench')
+  const r = run(['--task', 'sconti', '--out', out, '--fixture', fixture, '--tasks', makeTasks()], outsideGit(fixture))
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /not a git repository/)
+  assert.equal(fs.existsSync(out), false)
+})
+
+test('--task con separatori, .. o caratteri non validi: exit 2, nulla scritto', () => {
+  for (const t of ['../sconti', 'a/b', '..', 'Sconti', 'a b', '-x']) {
+    const out = path.join(tmp('o'), 'b')
+    const r = run(['--task', t, '--out', out, '--fixture', makeFixture(), '--tasks', makeTasks()])
+    assert.equal(r.status, 2, t)
+    assert.match(r.stderr, /nome task non valido: /)
+    assert.equal(fs.existsSync(out), false)
+  }
+})
+
+test('task.md assente: errore e nulla scritto', () => {
+  const tasks = makeTasks()
+  fs.rmSync(path.join(tasks, 'sconti', 'task.md'))
+  const out = path.join(tmp('o'), 'b')
+  const r = run(['--task', 'sconti', '--out', out, '--fixture', makeFixture(), '--tasks', tasks])
+  assert.equal(r.status, 1)
+  assert.match(r.stderr, /task.md non trovato: /)
+  assert.equal(fs.existsSync(out), false)
+})
+
+test('passo git fallito dopo la copia: <out> tolto, il rilancio non dice "--out esiste già"', () => {
+  const fixture = makeFixture()
+  const tasks = makeTasks()
+  const out = path.join(tmp('o'), 'b')
+  // Una data non valida fa fallire il commit, dopo copyFixture e git init.
+  const r = run(['--task', 'sconti', '--out', out, '--fixture', fixture, '--tasks', tasks], { GIT_COMMITTER_DATE: 'non-una-data' })
+  assert.equal(r.status, 1)
+  assert.equal(fs.existsSync(out), false)
+  const again = run(['--task', 'sconti', '--out', out, '--fixture', fixture, '--tasks', tasks])
+  assert.equal(again.status, 0, again.stderr)
 })
 
 test('autocrlf false nel repo e fine riga LF nel worktree', () => {
