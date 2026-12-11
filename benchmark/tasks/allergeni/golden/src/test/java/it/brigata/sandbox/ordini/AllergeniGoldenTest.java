@@ -90,11 +90,36 @@ class AllergeniGoldenTest {
         s.aggiungi(1, "TIR", 1);
         s.aggiungi(1, "TAG", 1);
         assertEquals(List.of("glutine", "latte", "uova"), s.allergeniDelTavolo(1));
+
+        // Con i soli piatti della fixture il primo allergene in ordine di riga (glutine della
+        // Bruschetta) è anche il primo in ordine alfabetico, e l'ordine relativo di latte e uova
+        // dipende dall'iterazione di Set.copyOf, che cambia da una JVM all'altra: un riepilogo
+        // che segue l'ordine delle righe senza ordinare passerebbe circa una volta su due. Per
+        // questo un secondo tavolo ordina per primi piatti con un solo allergene, in ordine
+        // alfabetico inverso: chi segue le righe, anche ordinando dentro ogni piatto, fallisce
+        // sempre; chi raccoglie in un HashSet o in un Set.copyOf ottiene un ordine diverso da
+        // quello alfabetico. Carbonara e Tiramisù ripetono allergeni già presenti.
+        Menu menu = Fixture.menu();
+        menu.aggiungi(new Piatto("SED", "Sedano in pinzimonio", new BigDecimal("3.00"), Categoria.CONTORNO, Set.of("sedano")));
+        menu.aggiungi(new Piatto("PES", "Pesce spada", new BigDecimal("16.00"), Categoria.SECONDO, Set.of("pesce")));
+        menu.aggiungi(new Piatto("ARA", "Arachidi tostate", new BigDecimal("2.50"), Categoria.ANTIPASTO, Set.of("arachidi")));
+        Magazzino w = Fixture.magazzino();
+        for (String c : List.of("SED", "PES", "ARA")) {
+            w.carica(c, 20);
+        }
+        OrdineService t = new OrdineService(menu, w);
+        t.apri(2, 2);
+        for (String c : List.of("SED", "TIR", "PES", "BRU", "CAR", "ARA")) {
+            t.aggiungi(2, c, 1);
+        }
+        assertEquals(List.of("arachidi", "glutine", "latte", "pesce", "sedano", "uova"), t.allergeniDelTavolo(2));
     }
 
     @Test
     void normalizzazioneCondivisa() {
-        assertEquals(Set.of("glutine", "uova"), Allergeni.normalizza(List.of(" Glutine ", "UOVA", "uova")));
+        Set<String> normalizzati = Allergeni.normalizza(List.of(" Glutine ", "UOVA", "uova"));
+        assertEquals(Set.of("glutine", "uova"), normalizzati);
+        assertThrows(UnsupportedOperationException.class, () -> normalizzati.add("latte"));
         assertEquals(Set.of(), Allergeni.normalizza(null));
     }
 }
