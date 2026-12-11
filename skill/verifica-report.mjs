@@ -186,8 +186,13 @@ if (!result) {
   const started = Date.now() / 1000
   const run = spawnSync(command.map(q).join(' '), { cwd: worktree, shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
   const text = `${run.stdout || ''}\n${run.stderr || ''}`
+  // Un comando che non arriva in fondo (spawn fallito, segnale, ENOBUFS) non lascia output utile: il motivo
+  // va nel log e in testa ai details, così chef e tournant vedono perché. Resta fuori da outputText, che
+  // serve solo alle regex delle cause: la causa infra per exit code null non deve dipendere dal messaggio.
+  const abort = run.error ? `command not completed: ${run.error.message}`
+    : run.signal ? `command killed by signal ${run.signal}` : null
   fs.mkdirSync(path.dirname(logFile), { recursive: true })
-  fs.writeFileSync(logFile, text)
+  fs.writeFileSync(logFile, abort ? `${text}\n${abort}\n` : text)
   out.exitCode = run.status
   out.minutes = Math.round((Date.now() / 1000 - started) / 6) / 10
   out.log = logFile
@@ -197,8 +202,9 @@ if (!result) {
   outputText = text
   if (run.status !== 0) {
     // Only the decisive lines: errors and test summaries, capped.
-    out.errorLines = text.split(/\r?\n/)
+    const decisive = text.split(/\r?\n/)
       .filter((l) => /\[ERROR\]|BUILD FAILURE|Tests run:.*(Failures: [1-9]|Errors: [1-9])|Exception/.test(l))
+    out.errorLines = (abort ? [abort, ...decisive] : decisive)
       .filter((l, i, a) => a.indexOf(l) === i)
       .slice(0, 25)
       .map((l) => l.slice(0, 300))
@@ -215,9 +221,11 @@ out.passed = (out.exitCode === 0 || (out.exitCode === null && out.source !== 'ru
   && (all || !tests.length || out.reportFiles > 0)
 if (!out.passed) {
   const hasFailed = out.totals.failures > 0 || out.totals.errors > 0
-  const nonZero = out.exitCode !== null || out.source === 'run' ? out.exitCode !== 0 : false
-  if (nonZero && INFRA.test(outputText)) out.cause = 'infra'
-  else if (nonZero && out.exitCode === null) out.cause = 'infra'
+  // Exit non zero conta solo con un run: col riuso dei report o senza comando l'exit code è null e non dice nulla.
+  const nonZero = out.source === 'run' && out.exitCode !== 0
+  // Precedenza fissa: infra, compile, test, missing-report, unknown. Con un run, exit code null (segnale o
+  // spawn fallito) è sempre infra, qualunque cosa ci sia nell'output.
+  if (nonZero && (out.exitCode === null || INFRA.test(outputText))) out.cause = 'infra'
   else if (nonZero && COMPILE.test(outputText)) out.cause = 'compile'
   else if (hasFailed) out.cause = 'test'
   else if (!nonZero && (out.missing.length || out.stale.length || (!all && tests.length && out.reportFiles === 0))) out.cause = 'missing-report'

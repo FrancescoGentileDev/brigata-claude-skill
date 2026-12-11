@@ -52,10 +52,10 @@ const nullExit = process.platform === 'win32'
   ? { env: { ComSpec: path.join(os.tmpdir(), 'non-esiste-brigata', 'cmd.exe') }, cmd: ['node', '-e', '0'] }
   : { env: {}, cmd: ['kill', '-9', '$$'] }
 
-// Un report verde con mtime nel futuro: fresco per qualunque run, anche se scritto prima.
-const writeFutureGreen = (dir, cls) => {
+// Un report con mtime nel futuro: fresco per qualunque run, anche se scritto prima. Verde salvo opts.
+const writeFuture = (dir, cls, opts = {}) => {
   const f = path.join(dir, 'target', 'surefire-reports', `TEST-${cls}.xml`)
-  fs.writeFileSync(f, report(cls))
+  fs.writeFileSync(f, report(cls, opts))
   const t = new Date(Date.now() + 60 * 1000)
   fs.utimesSync(f, t, t)
 }
@@ -146,6 +146,68 @@ test('infra vince su compile quando compaiono entrambi', () => {
   assert.equal(r.out.cause, 'infra')
 })
 
+test('pattern infra senza distinzione di maiuscole', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("connection REFUSED"); process.exit(1)')
+  assert.equal(r.out.exitCode, 1)
+  assert.equal(r.out.cause, 'infra')
+})
+
+test('exit 0 con testo infra e un report mancante: missing-report, non infra', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("Connection refused: ENOENT")')
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, 0)
+  assert.deepEqual(r.out.missing, ['ATest'])
+  assert.equal(r.out.cause, 'missing-report')
+  assert.equal(r.code, 1)
+})
+
+test('compile vince su test: exit non zero, COMPILATION ERROR e report fresco con failure', () => {
+  const { dir } = repo()
+  writeFuture(dir, 'com.x.ATest', { failures: 1 })
+  // Albero sporco: niente riuso dei report, il comando gira.
+  fs.writeFileSync(path.join(dir, 'B.java'), 'class B {}\n')
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("[ERROR] COMPILATION ERROR"); process.exit(1)')
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, 1)
+  assert.equal(r.out.totals.failures, 1)
+  assert.equal(r.out.cause, 'compile')
+  assert.equal(r.out.compileError, true)
+})
+
+test('test vince su missing-report: exit 0, una classe fallisce e un\'altra non ha report', () => {
+  const { dir } = repo()
+  writeFuture(dir, 'com.x.ATest', { failures: 1 })
+  const r = run('--worktree', dir, '--tests', 'ATest,ZTest', '--', 'node', '-e', '0')
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, 0)
+  assert.deepEqual(r.out.missing, ['ZTest'])
+  assert.equal(r.out.totals.failures, 1)
+  assert.equal(r.out.cause, 'test')
+})
+
+test('exit code null: il motivo nel log e in testa ai details', () => {
+  const { dir } = repo()
+  const r = runEnv(nullExit.env, '--worktree', dir, '--tests', 'ATest', '--', ...nullExit.cmd)
+  assert.equal(r.out.source, 'run')
+  assert.equal(r.out.exitCode, null)
+  assert.equal(r.out.cause, 'infra')
+  assert.match(r.out.report.details[0], /^command (not completed: .*ENOENT|killed by signal SIGKILL)$/)
+  assert.match(fs.readFileSync(r.out.log, 'utf8'), /command (not completed: .*ENOENT|killed by signal SIGKILL)/)
+})
+
+// Su Windows exit code null arriva solo da uno spawn fallito, che non produce output: il caso gira su POSIX.
+test('exit code null con testo di compilazione: infra prima di compile',
+  { skip: process.platform === 'win32' && 'su Windows exit code null non ha output' }, () => {
+    const { dir } = repo()
+    const r = run('--worktree', dir, '--tests', 'ATest', '--', 'sh', '-c', 'echo COMPILATION ERROR; kill -9 $$')
+    assert.equal(r.out.exitCode, null)
+    assert.match(fs.readFileSync(r.out.log, 'utf8'), /COMPILATION ERROR/)
+    assert.equal(r.out.cause, 'infra')
+    assert.equal(r.out.compileError, false)
+  })
+
 test('exit code null con --all e zero report: infra, non verde', () => {
   const { dir } = repo()
   const r = runEnv(nullExit.env, '--worktree', dir, '--all', '--', ...nullExit.cmd)
@@ -160,7 +222,7 @@ test('exit code null con --all e zero report: infra, non verde', () => {
 
 test('exit code null con report freschi e verdi: infra, non verde', () => {
   const { dir } = repo()
-  writeFutureGreen(dir, 'com.x.ATest')
+  writeFuture(dir, 'com.x.ATest')
   const all = runEnv(nullExit.env, '--worktree', dir, '--all', '--', ...nullExit.cmd)
   assert.equal(all.out.reportFiles, 1)
   assert.equal(all.out.passed, false)
