@@ -15,6 +15,7 @@ import it.brigata.sandbox.ordini.OrdineService;
 import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -48,6 +49,24 @@ class ChiusuraGiornataGoldenTest {
         assertEquals(2, effettivo.scale(), "scala di " + effettivo);
     }
 
+    /**
+     * Il CSV del report con {@code Locale.US} come locale di default, poi ripristinato: la virgola dei
+     * decimali deve venire dall'export, non dal locale della macchina che esegue i test.
+     */
+    private static String csvConLocaleUs(ReportGiornata report) {
+        Locale predefinito = Locale.getDefault();
+        Locale formato = Locale.getDefault(Locale.Category.FORMAT);
+        Locale visualizzazione = Locale.getDefault(Locale.Category.DISPLAY);
+        Locale.setDefault(Locale.US);
+        try {
+            return ExportCsv.csv(report);
+        } finally {
+            Locale.setDefault(predefinito);
+            Locale.setDefault(Locale.Category.FORMAT, formato);
+            Locale.setDefault(Locale.Category.DISPLAY, visualizzazione);
+        }
+    }
+
     @Test
     void ordiniChiusiConservatiAllaRiapertura() {
         List<Ordine> chiusi = giornata();
@@ -58,6 +77,21 @@ class ChiusuraGiornataGoldenTest {
         assertEquals(1, chiusi.get(2).tavolo());
         assertEquals(1, chiusi.get(2).coperti());
         assertThrows(UnsupportedOperationException.class, () -> chiusi.add(chiusi.get(0)));
+
+        // Due tavoli aperti insieme e chiusi in ordine inverso, un terzo lasciato aperto: chiusi()
+        // segue l'ordine di chiusura, non quello di apertura, e non contiene l'ordine ancora aperto.
+        OrdineService sera = new OrdineService(menu, Fixture.magazzino());
+        sera.apri(1, 2);
+        sera.apri(2, 3);
+        sera.aggiungi(1, "CAR", 1);
+        sera.aggiungi(2, "TAG", 1);
+        sera.chiudi(2);
+        sera.apri(3, 4);
+        sera.aggiungi(3, "PAT", 1);
+        sera.chiudi(1);
+        List<Ordine> serali = sera.chiusi();
+        assertEquals(List.of(2, 1), serali.stream().map(Ordine::tavolo).toList());
+        assertEquals(List.of(3, 2), serali.stream().map(Ordine::coperti).toList());
     }
 
     @Test
@@ -90,6 +124,14 @@ class ChiusuraGiornataGoldenTest {
         assertImporto("28.50", tondo.incassoTotale());
         assertImporto("4.50", tondo.coperto());
         assertImporto("24.00", tondo.incassoPerCategoria().get(Categoria.PRIMO));
+
+        // Giornata senza ordini: totale e coperto a zero, comunque a scala 2; nessuna categoria e
+        // nessun piatto venduto.
+        ReportGiornata vuoto = new ChiusuraGiornata(menu, magazzino, conto).calcola(List.of());
+        assertImporto("0.00", vuoto.incassoTotale());
+        assertImporto("0.00", vuoto.coperto());
+        assertEquals(Map.of(), vuoto.incassoPerCategoria());
+        assertEquals(List.of(), vuoto.piuVenduti());
     }
 
     @Test
@@ -127,14 +169,18 @@ class ChiusuraGiornataGoldenTest {
         ReportGiornata report = chiusura.calcola(chiusi);
         assertEquals(Map.of("BRU", 4, "TAG", 17), report.sottoSoglia());
         assertEquals(List.of("BRU", "TAG"), new ArrayList<>(report.sottoSoglia().keySet()));
-        assertTrue(ExportCsv.csv(report).endsWith("piu venduti;3;ACQ\nsotto soglia;BRU;4\nsotto soglia;TAG;17\n"),
-                ExportCsv.csv(report));
+        String csv = csvConLocaleUs(report);
+        assertTrue(csv.endsWith("piu venduti;3;ACQ\nsotto soglia;BRU;4\nsotto soglia;TAG;17\n"), csv);
 
         // ACQ viene dopo nel menu ma prima in ordine alfabetico: le chiavi seguono il menu.
         chiusura.soglia("ACQ", 18);
         ReportGiornata conAcqua = chiusura.calcola(chiusi);
         assertEquals(List.of("BRU", "TAG", "ACQ"), new ArrayList<>(conAcqua.sottoSoglia().keySet()));
         assertEquals(17, conAcqua.sottoSoglia().get("ACQ"));
+
+        // Soglia 0 ammessa: nessun piatto ha meno di 0 porzioni, quindi BRU esce dal report.
+        chiusura.soglia("BRU", 0);
+        assertEquals(List.of("TAG", "ACQ"), new ArrayList<>(chiusura.calcola(chiusi).sottoSoglia().keySet()));
         assertThrows(IllegalArgumentException.class, () -> chiusura.soglia("TAG", -1));
     }
 
@@ -152,7 +198,7 @@ class ChiusuraGiornataGoldenTest {
                 + "piu venduti;1;TAG\n"
                 + "piu venduti;2;PAT\n"
                 + "piu venduti;3;ACQ\n";
-        assertEquals(atteso, ExportCsv.csv(report));
+        assertEquals(atteso, csvConLocaleUs(report));
 
         // Importi dalle migliaia in su: nessun separatore delle migliaia.
         ReportGiornata grande = new ReportGiornata(
@@ -165,6 +211,6 @@ class ChiusuraGiornataGoldenTest {
                 + "incasso;totale;1234,50\n"
                 + "incasso;coperto;117,50\n"
                 + "categoria;SECONDO;1117,00\n"
-                + "piu venduti;1;TAG\n", ExportCsv.csv(grande));
+                + "piu venduti;1;TAG\n", csvConLocaleUs(grande));
     }
 }

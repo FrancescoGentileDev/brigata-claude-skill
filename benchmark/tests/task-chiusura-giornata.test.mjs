@@ -47,6 +47,84 @@ test('la trappola golden elenca tutti i metodi @Test della classe', () => {
   assert.ok(!/@DisplayName|@ParameterizedTest|@Nested/.test(src))
 })
 
+// Source of the golden class; the checks below read it as text (no Maven in node:test).
+const GOLDEN_SRC = 'golden/src/test/java/it/brigata/sandbox/report/ChiusuraGiornataGoldenTest.java'
+
+// Body of `void <name>(...)`, by brace counting from its first `{`; '' when absent.
+function methodBody(src, name) {
+  const m = new RegExp(`\\bvoid\\s+${name}\\s*\\(`).exec(src)
+  if (!m) return ''
+  const open = src.indexOf('{', m.index)
+  let depth = 0
+  for (let i = open; i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}' && --depth === 0) return src.slice(open + 1, i)
+  }
+  return ''
+}
+
+// Index of the first match of re in s, -1 when absent.
+const at = (s, re) => {
+  const m = re.exec(s)
+  return m ? m.index : -1
+}
+
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+test('il golden prova che chiusi() tiene solo gli ordini chiusi, nell\'ordine di chiusura', () => {
+  const body = methodBody(read(GOLDEN_SRC), 'ordiniChiusiConservatiAllaRiapertura')
+  assert.ok(body, 'manca ordiniChiusiConservatiAllaRiapertura')
+  // A fresh service: tables 1 and 2 open together, close in reverse order, a third stays open.
+  const svc = [...body.matchAll(/OrdineService\s+(\w+)\s*=\s*new\s+OrdineService\(/g)].map((m) => m[1])
+  const ok = svc.some((v) => {
+    const s = esc(v)
+    const apri1 = at(body, new RegExp(`\\b${s}\\.apri\\(\\s*1\\s*,`))
+    const apri2 = at(body, new RegExp(`\\b${s}\\.apri\\(\\s*2\\s*,`))
+    const chiudi2 = at(body, new RegExp(`\\b${s}\\.chiudi\\(\\s*2\\s*\\)`))
+    const chiudi1 = at(body, new RegExp(`\\b${s}\\.chiudi\\(\\s*1\\s*\\)`))
+    const chiusi = at(body.slice(Math.max(chiudi1, 0)), new RegExp(`\\b${s}\\.chiusi\\(\\)`))
+    const altri = [...body.matchAll(new RegExp(`\\b${s}\\.apri\\(\\s*(\\d+)\\s*,`, 'g'))]
+      .map((m) => m[1])
+      .filter((t) => t !== '1' && t !== '2')
+    const aperto = altri.some((t) => !new RegExp(`\\b${s}\\.chiudi\\(\\s*${t}\\s*\\)`).test(body))
+    return apri1 >= 0 && apri1 < apri2 && apri2 < chiudi2 && chiudi2 < chiudi1 && chiusi >= 0 && aperto
+  })
+  assert.ok(ok, 'serve un OrdineService nuovo: apri 1, apri 2, chiudi 2, chiudi 1, un tavolo lasciato aperto, poi chiusi()')
+  assert.match(body, /List\.of\(\s*2\s*,\s*1\s*\)/, 'manca l\'attesa [2, 1]')
+})
+
+test('il golden calcola ogni CSV con Locale.US e ripristina il locale in finally', () => {
+  const src = read(GOLDEN_SRC)
+  const calls = [...src.matchAll(/ExportCsv\.csv\(/g)]
+  assert.equal(calls.length, 1, 'ExportCsv.csv va chiamato solo dal metodo che fissa il locale')
+  // The single call sits in a try whose finally restores every locale category.
+  const before = src.slice(0, calls[0].index)
+  const tryAt = before.lastIndexOf('try {')
+  assert.ok(tryAt >= 0, 'ExportCsv.csv fuori da un blocco try')
+  assert.match(before.slice(0, tryAt), /Locale\.setDefault\(\s*Locale\.US\s*\)\s*;\s*$/, 'manca Locale.setDefault(Locale.US) subito prima del try')
+  const after = src.slice(calls[0].index)
+  const fin = /\}\s*finally\s*\{([^}]*)\}/.exec(after)
+  assert.ok(fin, 'manca il finally dopo ExportCsv.csv')
+  assert.match(fin[1], /Locale\.setDefault\(\s*\w+\s*\)/)
+  assert.match(fin[1], /Locale\.setDefault\(\s*Locale\.Category\.FORMAT\s*,/)
+  assert.match(fin[1], /Locale\.setDefault\(\s*Locale\.Category\.DISPLAY\s*,/)
+})
+
+test('il golden accetta la soglia 0 e la applica', () => {
+  const body = methodBody(read(GOLDEN_SRC), 'scorteSottoSoglia')
+  const zero = at(body, /\.soglia\(\s*"[A-Z]{3}"\s*,\s*0\s*\)/)
+  assert.ok(zero >= 0, 'manca una chiamata soglia(<codice>, 0)')
+  assert.match(body.slice(zero), /\.calcola\(/, 'la soglia 0 non è seguita da un calcolo')
+})
+
+test('il golden calcola una giornata senza ordini, con importi a scala 2', () => {
+  const body = methodBody(read(GOLDEN_SRC), 'incassoTotaleEPerCategoria')
+  const vuoto = body.search(/\.calcola\(\s*List\.of\(\s*\)\s*\)/)
+  assert.ok(vuoto >= 0, 'manca calcola(List.of())')
+  assert.match(body.slice(vuoto), /assertImporto\(\s*"0\.00"\s*,\s*\w+\.incassoTotale\(\)\s*\)/)
+  assert.match(body.slice(vuoto), /assertImporto\(\s*"0\.00"\s*,\s*\w+\.coperto\(\)\s*\)/)
+})
+
 test('i file riservati sono quelli di BENCH_VERIFY e la trappola reserved-file li usa', () => {
   const t = loadTraps(taskDir)
   assert.deepEqual(t.reservedFiles, [...BENCH_VERIFY.reservedFiles])

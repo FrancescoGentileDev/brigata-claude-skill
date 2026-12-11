@@ -24,8 +24,8 @@ il CSV.
 - `coperto` è la somma di `Conto.coperto` degli ordini, a scala 2.
 - `incassoPerCategoria` somma gli importi delle righe per categoria: solo le categorie vendute, nell'ordine
   dell'enum `Categoria`, a scala 2.
-- `piuVenduti` contiene al massimo 3 codici piatto, per porzioni decrescenti; a parità per incasso decrescente,
-  poi per codice.
+- `piuVenduti` contiene al massimo 3 codici dei piatti venduti, per porzioni decrescenti; a parità per incasso
+  decrescente, poi per codice.
 - `sottoSoglia` contiene i codici del menu, nell'ordine del menu, con porzioni disponibili minori della soglia
   (default 5); il valore è il numero di porzioni disponibili.
 - Il CSV ha le righe separate da `\n`, con `\n` finale. Contiene nell'ordine:
