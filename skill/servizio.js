@@ -555,6 +555,12 @@ ${COMMON}`,
   ))
 }
 
+// A passing result never carries a cause: a prose commis may still fill one in ("unknown" on green tests).
+const dropCauseIfPassed = (t) => {
+  if (!t || t.passed !== true || !('cause' in t)) return t
+  const { cause, ...rest } = t
+  return rest
+}
 // The station runs the group tests as its last command: the commis reuses those reports
 // instead of rebuilding, and runs the command only when they are missing or stale.
 const runTests = (g, worktree, attempt) => withSlot(() => {
@@ -584,13 +590,13 @@ Worktree ${worktree}. Verify command: ${cmd}
    command yourself in ${worktree}, source = "run".
 Read counts from XML reports, not only console.
 No reports: tests = commands run, failures = commands with non-zero exit.
-passed = true only if no test and no command fails.
+passed = true only if no test and no command fails; omit cause when passed.
 compileError = true if failure is compile/build, not assertion.
 Report tests, failures, errors, decisive message of each failure.
 ${INTERNAL}`,
   { label: `commis:test:${g.id}:${attempt}`, phase: 'Linea', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
   )
-})
+}).then(dropCauseIfPassed)
 
 // One scale for every passe. A real gap classed "minore" never reaches the fix loop; noise wastes the chef's time.
 const SEVERITY = `Severity, one scale:
@@ -770,8 +776,9 @@ Fix these issues and only these.`)
     // verifica-report writes the per-attempt log only when it runs the command: reused reports leave no file.
     const lastLog = (s.tests && s.tests.log)
       || (!isCommand(cmd) ? 'none (prose verify)'
-        : s.tests && s.tests.source === 'run' && s.lastAttempt !== undefined ? testLog(s.g.id, s.lastAttempt)
-          : 'none (reports reused)')
+        : !s.tests ? 'none (no test result)'
+          : s.tests.source === 'run' && s.lastAttempt !== undefined ? testLog(s.g.id, s.lastAttempt)
+            : s.tests.source === 'reports' ? 'none (reports reused)' : 'none')
     const fix = await withSlot(() => call(
       `Role: tournant of the brigade. Rescue a station that failed. Group ${s.g.id} "${s.g.title}",
 task "${A.taskName}", station ${s.g.station || 'partie'}.
@@ -870,11 +877,12 @@ ${INTERNAL}`
     : `Role: commis of the brigade. Modify no files.
 cd into ${A.taskWorktree} and run: ${verifyFull}
 Read counts from XML reports (${REPORTS_DIR}), not only console.
-passed = true only if no test and no command fails. compileError = true if failure is compile/build.
+passed = true only if no test and no command fails; omit cause when passed.
+compileError = true if failure is compile/build.
 Report tests, failures, errors, decisive message of each failure (test class + method + first line).
 ${INTERNAL}`,
   { label: `commis:suite:${attempt}`, phase: 'Suite', model: 'haiku', effort: 'low', schema: TEST_SCHEMA },
-)
+).then(dropCauseIfPassed)
 
 const merged = integration ? integration.mergedBranches.filter((b) => ready.some((s) => s.branch === b)) : []
 const toClean = ready.filter((s) => merged.includes(s.branch))
