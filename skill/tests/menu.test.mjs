@@ -377,6 +377,7 @@ test('scrivani: schema tipizzato, log su righe oltre il 115% e su dropped, nessu
 test('scrivani: formato C4, righe del piano alla lettera, "none", sovrascrittura al giro 0, contesto tra le fonti', async () => {
   const r = await runWorkflow('menu.js', ARGS(), kitchen((l) => (l === 'passe:dominio:r1' ? NOT_CLEAR : CLEAR)))
   const t = r.byLabel('commis:task-md')[0].prompt
+  assert.ok(t.includes('heading exactly "## Parallelizzazione" (level 2, this literal text in every doc language)'))
   assert.ok(t.includes('- **<id>** — <title>. Station: <station>. Complexity: <complexity>.'))
   assert.ok(t.includes('  File: `<file>`, `<file>`. Test: `<test>`, `<test>`.'))
   assert.match(t, /Copy verbatim, one line each: groups\[\]\.cases under their group entry, foundations\.signatures and\nfoundations\.skeletons/)

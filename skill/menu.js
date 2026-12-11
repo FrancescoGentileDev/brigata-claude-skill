@@ -525,8 +525,8 @@ Return { path, lines, dropped }: lines = line count of the written file; dropped
   )
   const written = await parallel([
     () => scribe(TASK_MD, `Format: task.md of the project rules (AGENTS.md/CLAUDE.md). Steps = plan.steps as a "- [ ]" checklist.
-Parallelization section: phase A foundations, phase B one entry per group, phase C integration with its
-reserved files.
+Parallelization section, heading exactly "## Parallelizzazione" (level 2, this literal text in every doc language):
+phase A foundations, phase B one entry per group, phase C integration with its reserved files.
 Phase B entry format (preflight parses it; keep "- **<id>** — " and "  File: " literal, other words in the doc language):
 - **<id>** — <title>. Station: <station>. Complexity: <complexity>.
   File: \`<file>\`, \`<file>\`. Test: \`<test>\`, \`<test>\`.
