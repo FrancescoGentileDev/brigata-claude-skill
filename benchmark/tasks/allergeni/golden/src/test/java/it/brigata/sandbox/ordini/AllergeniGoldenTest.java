@@ -7,9 +7,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import it.brigata.sandbox.Fixture;
 import it.brigata.sandbox.magazzino.Magazzino;
 import it.brigata.sandbox.menu.Allergeni;
+import it.brigata.sandbox.menu.Categoria;
 import it.brigata.sandbox.menu.Menu;
 import it.brigata.sandbox.menu.Piatto;
+import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
@@ -52,6 +55,30 @@ class AllergeniGoldenTest {
         assertEquals("CAR", e.codicePiatto());
         assertTrue(e.getMessage().contains("glutine"));
         assertTrue(e.getMessage().contains("Carbonara"));
+
+        // Regola di spareggio: con più allergeni in conflitto vale il primo in ordine alfabetico.
+        // Gli insiemi immutabili di Set.copyOf hanno un ordine di iterazione che cambia da una JVM
+        // all'altra: con i soli tre allergeni della Carbonara, un'implementazione che prende il
+        // primo conflitto senza ordinare passerebbe spesso per caso. Per questo il controllo usa
+        // un piatto in più con sei allergeni e dichiarazioni che ne tolgono via via il primo in
+        // ordine alfabetico, elencate al contrario: un'implementazione senza ordinamento passa
+        // tutti i casi solo con un ordine di iterazione già alfabetico (circa una volta su 720),
+        // e chi segue l'ordine di dichiarazione sbaglia sempre.
+        List<String> sei = List.of("arachidi", "glutine", "latte", "pesce", "sedano", "uova");
+        Menu menu = Fixture.menu();
+        menu.aggiungi(new Piatto("MIS", "Misto", new BigDecimal("9.00"), Categoria.ANTIPASTO, Set.copyOf(sei)));
+        Magazzino w = Fixture.magazzino();
+        w.carica("MIS", 20);
+        OrdineService t = new OrdineService(menu, w);
+        t.apri(2, 2);
+        for (int k = 0; k < sei.size() - 1; k++) {
+            List<String> dichiarati = new ArrayList<>(sei.subList(k, sei.size()));
+            Collections.reverse(dichiarati);
+            t.dichiaraAllergeni(2, dichiarati);
+            AllergeneException conflitto = assertThrows(AllergeneException.class, () -> t.aggiungi(2, "MIS", 1));
+            assertEquals(sei.get(k), conflitto.allergene());
+        }
+        assertEquals(20, w.disponibili("MIS"));
     }
 
     @Test
