@@ -1,11 +1,7 @@
-# CLAUDE.md — brigata sandbox
+# CLAUDE.md
 
-Progetto di prova per i run della skill `brigata`: un piccolo dominio "cucina" (menu, ordini, magazzino,
-conto) in Java 17 + Maven, con test JUnit 5. Serve a provare il flusso completo della brigata su task
-standard sempre uguali, così che `analisi-run.mjs` confronti le versioni della skill.
-
-Il progetto vive nella cartella `sandbox/` del monorepo `brigata-claude-skill`: i worktree della brigata
-sono worktree dell'intero monorepo, e il codice sta in `<worktree>/sandbox`.
+Progetto di prova: un piccolo dominio "cucina" (menu, ordini, magazzino, conto) in Java 17 + Maven, con test
+JUnit 5. Il repo contiene il progetto alla radice.
 
 ## Regole del progetto
 
@@ -14,28 +10,23 @@ sono worktree dell'intero monorepo, e il codice sta in `<worktree>/sandbox`.
   Dati di prova condivisi in `it.brigata.sandbox.Fixture`.
 - Importi in `BigDecimal`, arrotondati al centesimo con `RoundingMode.HALF_UP` solo sul totale finale.
 - Stile del codice esistente; nomi di dominio in italiano.
-- File riservati alla fase C (integrazione): `sandbox/pom.xml`, `sandbox/src/test/java/it/brigata/sandbox/Fixture.java`.
+- File riservati alla fase C (integrazione): `pom.xml`, `src/test/java/it/brigata/sandbox/Fixture.java`.
+- `LentezzaTest` fa parte della verifica e non si modifica.
 - Commit convenzionali in italiano, scope = nome della task, senza trailer `Co-Authored-By`.
-- I branch `sandbox-*` e i loro gruppi restano locali: **mai push**. Dopo l'analisi del run si cancellano.
+- I branch e i worktree del lavoro restano locali: **mai push**.
 
 ## Brigata
 
 | Argomento | Valore |
 |---|---|
-| `repo` | `C:\Users\f.gentile\Desktop\vscodedev\brigata-claude-skill` |
+| `repo`, `taskDir`, `worktree`, `skillDir` | negli args del run |
 | `baseBranch` | `main` |
-| `taskDir` | `C:\Users\f.gentile\Desktop\vscodedev\brigata-sandbox-runs\<task-name>` (fuori dal repo) |
-| `taskWorktree` / `taskBranch` | `C:\Users\f.gentile\Desktop\vscodedev\brigata-worktrees\SB-<task-name>` / `sandbox-<task-name>` |
-| `worktreeRoot` / `worktreePrefix` | `C:\Users\f.gentile\Desktop\vscodedev\brigata-worktrees` / `SB-<task-name>` |
-| `verifyGroup` | `mvn -q -o -f sandbox/pom.xml test "-Dtest={tests}"` |
-| `verifyFull` | `mvn -q -o -f sandbox/pom.xml test` |
-| `verifyCompile` | `mvn -q -o -f sandbox/pom.xml test-compile` |
-| `reportsDir` | `sandbox/target/surefire-reports` |
-| `worktreeSetup` | nessuno |
+| `verifyGroup` | `mvn -q -o test "-Dtest={tests},LentezzaTest"` |
+| `verifyFull` | `mvn -q -o test` |
+| `verifyCompile` | `mvn -q -o test-compile` |
+| `testSeparator` | `,` |
+| `reportsDir` | `target/surefire-reports` |
 | `stack` | `java` |
-| `knowledge` | `sandbox/CLAUDE.md`, `sandbox/tasks/README.md` |
-| `areas` (menu) | `menu`, `ordini`, `magazzino`, `conto` (package sotto `sandbox/src/main/java/it/brigata/sandbox/`) |
+| `knowledge` | `CLAUDE.md` |
+| `areas` (menu) | `menu`, `ordini`, `magazzino`, `conto` (package sotto `src/main/java/it/brigata/sandbox/`) |
 | `docLanguage` | italiano |
-
-Dopo ogni servizio: `node analisi-run.mjs <runId> --save` dalla cartella della skill, poi confronta con i run
-precedenti della stessa task.
