@@ -81,9 +81,16 @@ function checkPlan(plan, opts = {}) {
   const maxFiles = opts.maxFiles || {}
 
   // Errors, in check order.
+  // The id goes unquoted into worktree paths, branch names, log files and commis commands: a safe charset only.
+  const missingId = (g) => g.id === undefined || g.id === null || g.id === ''
+  const validId = (g) => !missingId(g) && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(String(g.id))
+  for (const g of groups) {
+    if (!validId(g)) errors.push(`id di gruppo non valido: ${missingId(g) ? '(mancante)' : g.id}`)
+  }
   const seenIds = new Set()
   const dupIds = new Set()
   for (const g of groups) {
+    if (!validId(g)) continue
     if (seenIds.has(g.id) && !dupIds.has(g.id)) {
       dupIds.add(g.id)
       errors.push(`id di gruppo duplicato: ${g.id}`)
@@ -527,9 +534,12 @@ Return { path, lines, dropped }: lines = line count of the written file; dropped
     () => scribe(TASK_MD, `Format: task.md of the project rules (AGENTS.md/CLAUDE.md). Steps = plan.steps as a "- [ ]" checklist.
 Parallelization section, heading exactly "## Parallelizzazione" (level 2, this literal text in every doc language):
 phase A foundations, phase B one entry per group, phase C integration with its reserved files.
-Phase B entry format (preflight parses it; keep "- **<id>** — " and "  File: " literal, other words in the doc language):
+Phase B entry format (preflight parses it). Literal tokens, never translated: "- **<id>** — ", "  File: " and "Test:";
+other words in the doc language:
 - **<id>** — <title>. Station: <station>. Complexity: <complexity>.
   File: \`<file>\`, \`<file>\`. Test: \`<test>\`, \`<test>\`.
+Bold bullets ("- **") only for phase B group ids inside the Parallelization section:
+there, phase A and C items, cases, signatures and skeletons are plain "- " bullets, never bold.
 Copy verbatim, one line each: groups[].cases under their group entry, foundations.signatures and
 foundations.skeletons (file → group) under phase A. Mark the files of foundations.newFiles and
 groups[].newFiles as new. Verbatim plan lines do not count toward the line cap and are exempt from
