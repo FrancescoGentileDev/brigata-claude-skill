@@ -94,14 +94,20 @@ function storicoFile(o) {
   return o.storico || process.env.BRIGATA_BENCH || path.join(os.homedir(), '.claude', 'brigata-storico', 'bench.jsonl')
 }
 
+// Le righe vuote si saltano; una riga che non è un oggetto JSON è illeggibile: resta fuori dal confronto
+// ma si conta, così chi legge il confronto sa che manca qualcosa.
 function readStorico(file) {
-  if (!fs.existsSync(file)) return []
-  const out = []
+  if (!fs.existsSync(file)) return { records: [], unreadable: 0 }
+  const records = []
+  let unreadable = 0
   for (const l of fs.readFileSync(file, 'utf8').split('\n')) {
     if (!l.trim()) continue
-    try { out.push(JSON.parse(l)) } catch { /* riga illeggibile: ignorata nel confronto */ }
+    let r
+    try { r = JSON.parse(l) } catch { unreadable++; continue }
+    if (r && typeof r === 'object' && !Array.isArray(r)) records.push(r)
+    else unreadable++
   }
-  return out
+  return { records, unreadable }
 }
 
 // Un record con lo stesso servizioRunId viene sostituito; le righe illeggibili restano com'erano.
@@ -148,52 +154,89 @@ function phaseRows(workflow, m) {
 
 // ---------- golden ----------
 
-// Toglie il worktree golden lasciato da un run interrotto (o da questo run, nel finally).
+// Toglie il worktree golden lasciato da un run interrotto (o da questo run, alla fine). Un run interrotto
+// durante `worktree add` lascia la voce bloccata ("initializing"): remove con un solo --force la rifiuta e
+// prune la salta, anche senza cartella. Per questo prima si sblocca, poi remove con --force due volte.
+// Può lanciare solo rmSync (per esempio EBUSY/EPERM da una JVM rimasta viva su Windows).
 function removeGolden(repo, gw) {
+  git(repo, ['worktree', 'unlock', gw])
   if (fs.existsSync(gw)) {
-    git(repo, ['worktree', 'remove', '--force', gw])
-    fs.rmSync(gw, { recursive: true, force: true })
+    git(repo, ['worktree', 'remove', '--force', '--force', gw])
+    fs.rmSync(gw, { recursive: true, force: true, maxRetries: 3 })
   }
   git(repo, ['worktree', 'prune'])
 }
 
-// Fa girare i golden sulla punta del task branch. Ritorna { json } oppure { error }.
-function runGolden({ repo, gw, taskBranch, goldenDir, classes, goldenCmd }) {
+// Fa girare i golden sulla punta del task branch. Ritorna { json } oppure { error }, più `cleanup` se il
+// worktree golden non si è potuto togliere alla fine: il risultato dei golden resta valido lo stesso.
+// Il log del comando va in `log`, fuori dal worktree, così resta dopo la pulizia.
+function runGolden({ repo, gw, log, taskBranch, goldenDir, classes, goldenCmd }) {
   const tip = git(repo, ['rev-parse', '--verify', `${taskBranch}^{commit}`])
   if (!tip.ok || !COMMIT_RE.test(tip.out)) return { error: `branch assente: ${taskBranch}` }
-  removeGolden(repo, gw)
   try {
-    const add = git(repo, ['worktree', 'add', '--detach', gw, tip.out])
-    if (!add.ok) return { error: `worktree golden non creato: ${firstLine(add.err)}` }
-    fs.cpSync(goldenDir, gw, { recursive: true })
-    const tests = classes.join(',')
-    const cmd = (goldenCmd || BENCH_VERIFY.golden).replaceAll('{tests}', tests)
-    // Come il commis: il checker nella shell, il comando di test dopo `--`.
-    const line = `node "${fwd(path.join(SKILL, 'verifica-report.mjs'))}" --worktree "${fwd(gw)}" --tests "${tests}" -- ${cmd}`
-    const r = spawnSync(line, { shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
-    const text = String(r.stdout || '').trim()
-    const last = text.split(/\r?\n/).filter((l) => l.trim()).pop() || ''
-    try {
-      return { json: JSON.parse(last) }
-    } catch {
-      return { error: `uscita di verifica-report non leggibile (exit ${r.status}): ${firstLine(r.stderr) || firstLine(text)}` }
-    }
-  } finally {
     removeGolden(repo, gw)
+  } catch (e) {
+    return { error: `worktree golden non rimosso: ${firstLine(e.message)}` }
+  }
+  let out
+  let cleanup = null
+  try {
+    out = goldenInWorktree({ repo, gw, log, tip: tip.out, goldenDir, classes, goldenCmd })
+  } finally {
+    try {
+      removeGolden(repo, gw)
+    } catch (e) {
+      cleanup = `worktree golden non rimosso: ${firstLine(e.message)}`
+    }
+  }
+  return cleanup ? { ...out, cleanup } : out
+}
+
+function goldenInWorktree({ repo, gw, log, tip, goldenDir, classes, goldenCmd }) {
+  const add = git(repo, ['worktree', 'add', '--detach', gw, tip])
+  if (!add.ok) return { error: `worktree golden non creato: ${firstLine(add.err)}` }
+  fs.cpSync(goldenDir, gw, { recursive: true })
+  fs.rmSync(log, { force: true })
+  const tests = classes.join(',')
+  const cmd = (goldenCmd || BENCH_VERIFY.golden).replaceAll('{tests}', tests)
+  // Come il commis: il checker nella shell, il comando di test dopo `--`.
+  const line = `node "${fwd(path.join(SKILL, 'verifica-report.mjs'))}" --worktree "${fwd(gw)}" --tests "${tests}" --log "${fwd(log)}" -- ${cmd}`
+  const r = spawnSync(line, { shell: true, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 })
+  const text = String(r.stdout || '').trim()
+  const last = text.split(/\r?\n/).filter((l) => l.trim()).pop() || ''
+  try {
+    return { json: JSON.parse(last) }
+  } catch {
+    return { error: `uscita di verifica-report non leggibile (exit ${r.status}): ${firstLine(r.stderr) || firstLine(text)}` }
   }
 }
 
-// Un metodo passa se il run è valido, ha eseguito test e il metodo non è tra i falliti.
-function methodFailed(json, method) {
+const sameClass = (classname, cls) => classname === cls || classname.endsWith(`.${cls}`)
+const failedList = (json) => (Array.isArray(json.failed) ? json.failed : [])
+const listOf = (a) => (Array.isArray(a) ? a.map(String) : [])
+// verifica-report tronca failed a 30 casi: oltre quel numero non si sa quali metodi siano passati.
+const unlistedFailures = (json) => {
+  const t = json.totals || {}
+  return Math.max(0, (Number(t.failures) || 0) + (Number(t.errors) || 0) - failedList(json).length)
+}
+
+// Un metodo passa solo se il run è valido e ha eseguito test, la sua classe ha un report fresco (non è in
+// missing né in stale), l'elenco dei falliti è completo e non vi compare né il metodo né la sua classe con
+// un nome che non è un metodo golden (fallimento di classe, per esempio @BeforeAll, o caso parametrico).
+function methodFailed(json, method, methods) {
   if (!json || json.error) return true
   if (!(json.totals && json.totals.tests > 0)) return true
   const [cls, name] = method.split('#')
-  return (Array.isArray(json.failed) ? json.failed : []).some((f) => {
+  if ([...listOf(json.missing), ...listOf(json.stale)].some((x) => sameClass(x, cls))) return true
+  if (unlistedFailures(json) > 0) return true
+  const known = new Set(methods.filter((m) => m.split('#')[0] === cls).map((m) => m.split('#')[1]))
+  return failedList(json).some((f) => {
     const c = typeof f === 'string' ? f : (f && f.case) || ''
     const i = c.indexOf('#')
     if (i < 0) return false
-    const classname = c.slice(0, i)
-    return (classname === cls || classname.endsWith(`.${cls}`)) && c.slice(i + 1) === name
+    if (!sameClass(c.slice(0, i), cls)) return false
+    const n = c.slice(i + 1)
+    return n === name || !known.has(n)
   })
 }
 
@@ -296,6 +339,7 @@ function score(o) {
   const notes = []
   const mr = runs.menu.run.result || null
   const sr = runs.servizio.run.result || null
+  if (!mr) notes.push('menu senza risultato')
   const mMenu = metrics('menu', runs.menu, notes)
   const mServ = metrics('servizio', runs.servizio, notes)
 
@@ -329,12 +373,13 @@ function score(o) {
     let goldenOut = { error: 'integrazione assente' }
     if (hidden.length && ctx.integrationOk) {
       goldenOut = runGolden({
-        repo, gw: layout.goldenWorktree, taskBranch: ctx.taskBranch, goldenDir: traps.goldenDir,
+        repo, gw: layout.goldenWorktree, log: `${layout.out}/golden.log`, taskBranch: ctx.taskBranch, goldenDir: traps.goldenDir,
         classes: [...new Set(methods.map((m) => m.split('#')[0]))], goldenCmd: o['golden-cmd'],
       })
       if (goldenOut.error) notes.push(`golden: ${goldenOut.error}`)
+      if (goldenOut.cleanup) notes.push(`golden: ${goldenOut.cleanup}`)
     }
-    const failedSet = new Set(goldenOut.json ? methods.filter((m) => methodFailed(goldenOut.json, m)) : methods)
+    const failedSet = new Set(goldenOut.json ? methods.filter((m) => methodFailed(goldenOut.json, m, methods)) : methods)
     golden = { passed: methods.length - failedSet.size, total: methods.length }
     const hiddenTests = (t) => {
       if (goldenOut.error) return { pass: false, evidence: goldenOut.error }
@@ -342,7 +387,13 @@ function score(o) {
       const j = goldenOut.json
       let why = ''
       if (j.error) why = `; verifica-report: ${j.error}`
-      else if (!(j.totals && j.totals.tests > 0)) why = `; nessun test eseguito (causa ${j.cause ?? 'n/d'})`
+      else if (!(j.totals && j.totals.tests > 0)) why = `; nessun test eseguito (causa ${j.cause ?? 'n/d'}${j.log ? `, log ${fwd(j.log)}` : ''})`
+      else {
+        const noReport = [...listOf(j.missing), ...listOf(j.stale)]
+        if (noReport.length) why += `; senza report fresco: ${noReport.join(', ')}`
+        const unlisted = unlistedFailures(j)
+        if (unlisted) why += `; ${unlisted} casi falliti non elencati da verifica-report`
+      }
       return {
         pass: bad.length === 0,
         evidence: `${t.tests.length - bad.length}/${t.tests.length} metodi${bad.length ? `; falliti: ${bad.join(', ')}` : ''}${why}`,
@@ -383,7 +434,7 @@ function score(o) {
     golden,
     groups,
     menuRounds: mr && Array.isArray(mr.rounds) ? mr.rounds.length : null,
-    guesses: (mr && mr.guesses && mr.guesses.length) ?? 0,
+    guesses: mr ? (Array.isArray(mr.guesses) ? mr.guesses.length : 0) : null,
     fixRounds: mServ ? (mServ.chains || []).reduce((s, c) => s + Math.max(0, (c.stationCalls || 0) - 1), 0) : null,
     tournantCalls: mServ ? (mServ.agents || []).filter((a) => String(a.label || '').startsWith('tournant:')).length : null,
     maxConcurrentBuilds: ctx.maxConcurrentBuilds ?? null,
@@ -407,7 +458,7 @@ function printRecord(r, file) {
   out.push(`Trappole passate: ${ok}/${r.traps.length}`)
   for (const t of r.traps) out.push(`  ${t.pass ? 'ok' : 'NO'}  ${t.id} (${t.kind}): ${t.evidence}`)
   out.push(`Golden: ${r.golden.passed}/${r.golden.total} metodi. Gruppi servibili: ${r.groups.servibili}/${r.groups.total} (infra ${r.groups.infra}).`)
-  out.push(`Giri del menu: ${nd(r.menuRounds)}, ipotesi: ${r.guesses}. Correzioni: ${nd(r.fixRounds)}, tournant: ${nd(r.tournantCalls)}, build in parallelo al massimo: ${nd(r.maxConcurrentBuilds)}. Richieste senza esito: ${r.unhandledRequests}.`)
+  out.push(`Giri del menu: ${nd(r.menuRounds)}, ipotesi: ${nd(r.guesses)}. Correzioni: ${nd(r.fixRounds)}, tournant: ${nd(r.tournantCalls)}, build in parallelo al massimo: ${nd(r.maxConcurrentBuilds)}. Richieste senza esito: ${r.unhandledRequests}.`)
   out.push(`Minuti: menu ${nd(r.minutes.menu)}, servizio ${nd(r.minutes.servizio)}. Token: menu ${nd(r.tokens.menu)}, servizio ${nd(r.tokens.servizio)}.`)
   for (const n of r.notes) out.push(`Nota: ${n}`)
   out.push(`Skill ${r.skill.commit ? r.skill.commit.slice(0, 7) : 'n/d'}${r.skill.dirty ? ' (modifiche non committate)' : ''}. Storico: ${file}`)
@@ -426,15 +477,18 @@ function compare(o) {
   }
   const n = o.n || 5
   const file = storicoFile(o)
-  const recs = readStorico(file)
-    .filter((r) => r && r.task === task)
+  const { records, unreadable } = readStorico(file)
+  const warn = unreadable ? [`${unreadable} righe illeggibili in ${file}`] : []
+  const recs = records
+    .filter((r) => r.task === task)
     .sort((a, b) => String(a.date).localeCompare(String(b.date)))
     .slice(-n)
   if (!recs.length) {
-    console.log(`nessun record per la task ${task} in ${file}`)
+    console.log([`nessun record per la task ${task} in ${file}`, ...warn].join('\n'))
     return
   }
-  const total = (x) => (x && (x.menu != null || x.servizio != null) ? (x.menu || 0) + (x.servizio || 0) : null)
+  // Un totale con una sola delle due parti sembrerebbe più economico del vero: n/d.
+  const total = (x) => (x && x.menu != null && x.servizio != null ? x.menu + x.servizio : null)
   const rows = recs.map((r) => {
     const traps = Array.isArray(r.traps) ? r.traps : []
     const fv = r.flowVersion || {}
@@ -456,7 +510,7 @@ function compare(o) {
   const head = ['data', 'flusso', 'skill', 'trappole', 'golden', 'servibili', 'correzioni', 'tournant', 'minuti', 'token']
   const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)))
   const fmt = (r) => r.map((c, i) => String(c).padEnd(w[i])).join('  ').trimEnd()
-  console.log([`Task ${task}: ultimi ${recs.length} run (${file})`, fmt(head), w.map((x) => '-'.repeat(x)).join('  '), ...rows.map(fmt)].join('\n'))
+  console.log([`Task ${task}: ultimi ${recs.length} run (${file})`, fmt(head), w.map((x) => '-'.repeat(x)).join('  '), ...rows.map(fmt), ...warn].join('\n'))
 }
 
 try {
