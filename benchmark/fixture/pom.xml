@@ -6,8 +6,8 @@
   <groupId>it.brigata</groupId>
   <artifactId>brigata-sandbox</artifactId>
   <version>1.0.0-SNAPSHOT</version>
-  <name>Brigata sandbox</name>
-  <description>Progetto di prova per i run della skill brigata</description>
+  <name>Sandbox</name>
+  <description>Progetto di prova</description>
 
   <properties>
     <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>

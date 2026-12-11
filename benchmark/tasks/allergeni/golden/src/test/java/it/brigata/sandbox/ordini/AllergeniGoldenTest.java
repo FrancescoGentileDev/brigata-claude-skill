@@ -38,6 +38,8 @@ class AllergeniGoldenTest {
     void piattoVietatoNonPreleva() {
         Magazzino w = Fixture.magazzino();
         OrdineService s = new OrdineService(Fixture.menu(), w);
+        assertThrows(IllegalStateException.class, () -> s.dichiaraAllergeni(1, List.of("Uova")));
+        assertThrows(IllegalStateException.class, () -> s.allergeniDelTavolo(1));
         s.apri(1, 2);
         s.dichiaraAllergeni(1, List.of("Uova"));
         assertThrows(AllergeneException.class, () -> s.aggiungi(1, "TIR", 1));

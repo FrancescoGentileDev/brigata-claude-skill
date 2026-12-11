@@ -50,6 +50,7 @@ class ScontiGoldenTest {
     @Test
     void happyHourSoloSulleBevande() {
         Ordine o = ordine(2, true, "ACQ", 3, "TAG", 1);
+        assertTrue(o.happyHour());
         DettaglioConto dettaglio = CONTO.dettaglio(o, BigDecimal.ZERO);
         assertImporto("25.00", dettaglio.subtotale());
         assertSconti(dettaglio, "happy hour", "1.20");
@@ -107,9 +108,16 @@ class ScontiGoldenTest {
         OrdineService s = new OrdineService(menu, magazzino);
         s.apri(1, 6, true);
         s.aggiungi(1, "VIN", 1);
-        DettaglioConto dettaglio = new Conto(BigDecimal.ZERO).dettaglio(s.chiudi(1), BigDecimal.ZERO);
+        Ordine o = s.chiudi(1);
+        Conto conto = new Conto(BigDecimal.ZERO);
+        DettaglioConto dettaglio = conto.dettaglio(o, BigDecimal.ZERO);
         assertSconti(dettaglio, "happy hour", "0.670", "tavolata", "0.335");
         assertTrue(dettaglio.totale().scale() == 2);
         assertEquals(d("2.35"), dettaglio.totale());
+
+        // Con la somma già al tetto un buono viene tagliato a zero e non compare tra gli sconti.
+        DettaglioConto conBuono = conto.dettaglio(o, d("1.00"));
+        assertSconti(conBuono, "happy hour", "0.670", "tavolata", "0.335");
+        assertEquals(d("2.35"), conBuono.totale());
     }
 }
