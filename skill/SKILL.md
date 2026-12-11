@@ -33,6 +33,13 @@ Strumenti accanto agli script (Node, nessuna dipendenza):
   nessun tetto); senza opzioni stampa il JSON completo, la cui chiave `maxFiles` va negli args `maxFiles` di
   menu e servizio. Passa sempre `--repo`: conta solo lo storico di quel repo e, per default, solo i run con il
   `flowVersion` più alto. I run salvati prima di `flowVersion` 2 non contano più: misurano un flusso diverso.
+- `preflight.mjs`: controlli prima del servizio, senza agenti. Ricontrolla il piano (`checkPlan`), gli args
+  obbligatori, `skillDir`, che i file del piano esistano sul branch della task (via git, non sul disco), che
+  worktree e branch della task esistano e che quelli dei gruppi non esistano già, che `worktreeRoot` sia
+  scrivibile. Stampa `{ errors, warnings }`. Exit 0 senza errori, 1 con errori, 2 uso errato o controllo
+  interrotto.
+  `node preflight.mjs --args <args.json> [--resume]`: con `--resume` worktree e branch di gruppo già presenti
+  diventano avvisi `riuso: ...`.
 - `comune.mjs`: funzioni condivise dagli strumenti Node (ricerca del run, normalizzazione del percorso del
   repo); non si lancia da solo.
 - `tests/`: suite della skill (`npm test` o `node --test "tests/*.test.mjs"`). Lanciala dopo ogni modifica a
@@ -158,7 +165,11 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
 ## 2. Servizio: dopo il sì dell'utente
 
 1. Crea tu il worktree della task e il suo branch secondo le regole del progetto.
-2. Lancia, con il piano approvato (eventualmente corretto dall'utente) in `args.plan`:
+2. Scrivi gli args del servizio in un file JSON ed esegui `node <skillDir>/preflight.mjs --args <args.json>`.
+   Con errori non lanciare: correggi args, piano o worktree. Riporta gli avvisi all'utente. Il branch della task
+   deve partire da `baseBranch` senza commit propri: l'avviso `taskBranch ha già commit oltre baseBranch` dice
+   che il boucher troverà lavoro già fatto e lo confronterà con il piano invece di partire da zero.
+3. Lancia, con il piano approvato (eventualmente corretto dall'utente) in `args.plan`:
    ```
    Workflow({ scriptPath: "<skillDir>/servizio.js",
      args: { repo, taskName, taskDir, baseBranch, taskWorktree, taskBranch, skillDir, maxParallel,
@@ -189,7 +200,7 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
    prompt. Percorsi e branch scritti dall'utente (es. "usa taskWorktree X") li metti negli args; i prompt dei
    gruppi spiegano che il worktree della task è la base e non il loro, e `verifica-report --branch` ferma un
    commis che punta al worktree sbagliato.
-3. Al ritorno:
+4. Al ritorno:
    - esegui `node analisi-run.mjs <runId> --save` dalla cartella della skill: mostra dove è andato il tempo e
      aggiunge il run allo storico (`~/.claude/brigata-storico/runs.jsonl`, fuori dal repo della skill) da cui
      `calibrazione.mjs` ricava i limiti dei prossimi menu; riporta all'utente le fasi e il gruppo più lento;
@@ -203,7 +214,9 @@ senza imporre regole proprie (es. soglie di copertura). Una stazione può comunq
      rilancia il servizio;
    - `integration.reservedOutcomes` (esito di ogni richiesta sui file riservati: applicata, modificata,
      rifiutata o rinviata) e `integration.deviations` (ogni scostamento dal piano): riporta all'utente le
-     richieste rifiutate o rinviate e gli scostamenti;
+     richieste rifiutate o rinviate e gli scostamenti. `unhandledRequests`: richieste a cui il sous-chef non
+     ha dato nessun esito (log `richieste senza esito: <n>`); sono finding seri rimasti senza risposta,
+     riportali e decidi tu;
    - gruppi non servibili (`notIntegrated`, stato `bloccato`/`rosso`/`da-rivedere`, anche dopo il tournant):
      riportali all'utente con i dubbi, i fallimenti e il report del tournant, non correggerli in silenzio;
    - `integration.compilePassed` falso o `suite.passed` falso: riportalo all'utente con i fallimenti;
@@ -252,5 +265,6 @@ conclusi tornano dalla cache.
 
 La ripresa vale solo con lo stesso `FLOW_VERSION` (lo restituiscono menu e servizio come `flowVersion`) e con
 lo script invariato: se lo script è cambiato nel frattempo, lancia un run nuovo. Una ripresa del servizio
-rilancia la fase A: il boucher trova il commit delle fondamenta già presente nel worktree della task e lo
-riusa, senza rifarlo.
+rilancia la fase A: il boucher confronta con il piano ciò che è già sul branch della task (firme, skeleton,
+file nuovi) e completa solo ciò che manca; se c'è tutto restituisce il commit presente senza rifare nulla.
+Prima di una ripresa del servizio esegui `node <skillDir>/preflight.mjs --args <args.json> --resume`.
