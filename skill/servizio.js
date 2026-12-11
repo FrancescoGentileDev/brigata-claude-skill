@@ -609,13 +609,16 @@ ${INTERNAL}`,
 const fileKey = (f) => `/${String(f || '').replace(/\\/g, '/')}`.replace(/^.*?\/(src|test|tests|lib|app)\//, '$1/').replace(/^\//, '').toLowerCase()
 const baseName = (k) => k.slice(k.lastIndexOf('/') + 1)
 const endsWithPath = (a, b) => a === b || a.endsWith(`/${b}`)
-// Out of group: "[fuori gruppo]" prefix, or a repo path (with /) sharing no path suffix and no basename with
-// any group file. Empty path or bare basename stays in group: the station can still act on it.
+// Out of group (spec 3.4): "[fuori gruppo]" prefix, or a repo path sharing no path suffix and no basename with
+// any group file or group test. A bare basename is a root path: in group only when a group file has that
+// basename (pom.xml, package.json are out). Empty path stays in group. A trailing line marker (":42",
+// ":42:7", " (42)") is not part of the path: stripped here only, the minor list keeps fileKey as is.
+const LINE_SUFFIX = /\s*(?::\d+(?:[:-]\d+)?|\(\s*\d+\s*\))$/
 const isOutOfGroup = (g, f) => {
   if (/^\s*\[fuori gruppo\]/i.test(String(f.issue || ''))) return true
-  const p = fileKey(f.file).replace(/^(\.\/)+/, '')
-  if (!p.includes('/')) return false
-  return !g.files.some((x) => {
+  const p = fileKey(String(f.file || '').trim().replace(LINE_SUFFIX, '')).replace(/^(\.\/)+/, '')
+  if (!p) return false
+  return ![...g.files, ...listOf(g.tests)].some((x) => {
     const k = fileKey(x).replace(/^(\.\/)+/, '')
     return endsWithPath(p, k) || endsWithPath(k, p) || baseName(p) === baseName(k)
   })

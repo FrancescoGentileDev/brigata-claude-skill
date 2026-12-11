@@ -469,15 +469,34 @@ test('fuori gruppo: il tournant non riceve i finding fuori gruppo nella Last rev
   assert.deepEqual(g1.outOfGroup.map((f) => f.request), ['[passe:g1] skill/other/Z.java: [fuori gruppo] pom needs junit'])
 })
 
-test('fuori gruppo: percorso vuoto, basename nudo, suffisso o basename comune restano nel gruppo', async () => {
-  for (const file of ['', 'A.java', 'src/main/java/A.java', 'C:\\repo\\other\\A.java']) {
+test('fuori gruppo: percorso vuoto, basename di un file del gruppo, suffisso comune, riga in coda o test del gruppo restano nel gruppo', async () => {
+  const cases = ['', '  ', 'A.java', 'A.java:42', 'A.java (42)', 'src/main/java/A.java', 'src/main/java/A.java:42:7', 'C:\\repo\\other\\A.java', 'C:\\repo\\app\\tests\\a.test.mjs']
+  for (const file of cases) {
+    const a = ARGS()
+    // A test path listed only in tests, not in files: still a group file.
+    a.plan.groups[0].tests = ['app/tests/a.test.mjs']
     let n = 0
-    const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'passe:g1' && n++ === 0
+    const r = await runWorkflow('servizio.js', a, kitchen((l) => (l === 'passe:g1' && n++ === 0
       ? { verdict: 'da-correggere', findings: [finding(file, 'npe')] }
       : undefined)))
     assert.equal(r.byLabel('partie:g1').length, 2, `correzione attesa per "${file}"`)
     assert.match(r.byLabel('partie:g1')[1].prompt, /Review found/)
-    assert.deepEqual(r.result.groups.find((g) => g.id === 'g1').outOfGroup, [])
+    assert.deepEqual(r.result.groups.find((g) => g.id === 'g1').outOfGroup, [], file)
+  }
+})
+
+test('fuori gruppo: basename nudo che non è un file del gruppo (pom.xml in radice), anche con la riga', async () => {
+  for (const file of ['pom.xml', 'pom.xml:3']) {
+    const r = await runWorkflow('servizio.js', ARGS(), kitchen((l) => (l === 'passe:g1'
+      ? { verdict: 'da-correggere', findings: [finding(file, 'junit missing')] }
+      : undefined)))
+    assert.equal(r.byLabel('partie:g1').length, 1, `nessuna correzione della stazione per "${file}"`)
+    assert.equal(r.byLabel('tournant:g1').length, 0)
+    const g1 = r.result.groups.find((g) => g.id === 'g1')
+    assert.equal(g1.status, 'servibile')
+    const request = `[passe:g1] ${file}: junit missing`
+    assert.deepEqual(g1.outOfGroup.map((f) => f.request), [request])
+    assert.ok(r.byLabel('sous-chef:integrazione')[0].prompt.includes(JSON.stringify(request)), file)
   }
 })
 
