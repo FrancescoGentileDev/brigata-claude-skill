@@ -11,9 +11,10 @@
 //              only if every listed class has a fresh report and the worktree is clean.
 //   --all      aggregate every report (full suite) instead of the listed tests.
 //   --reports  report dir relative to the worktree, default target/surefire-reports.
-//   --log      where the command output goes, default <worktree>/target/brigata-verify.log.
+//   --log      exact file the command output goes to (folder created, no suffix added), default <worktree>/target/brigata-verify.log.
 //   -- cmd     verify command, run in the worktree when reports cannot be reused (or always with --all).
-// Exit code: 0 passed, 1 failed, 2 usage error.
+// Output: JSON with `cause` (null if green; else infra, compile, test, missing-report, unknown) and `report`,
+// the exact object the commis returns. Exit code: 0 passed, 1 failed, 2 usage error.
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -91,6 +92,15 @@ const listReports = () => (fs.existsSync(reportsDir)
     return { file: full, cls: f.slice(5, -4), mtime: fs.statSync(full).mtimeMs / 1000 }
   })
   : [])
+// Environment problems, not code problems. Checked only when the exit code is not zero.
+const INFRA = new RegExp([
+  'Could not resolve dependencies', 'Could not transfer artifact', 'Cannot access .* in offline mode',
+  'Non-resolvable (parent POM|import POM)', 'Connection (refused|reset|timed out)', 'UnknownHostException',
+  'being used by another process', 'Unable to delete (directory|file)', 'EBUSY', 'EPERM', 'ENOSPC',
+  'No space left on device', 'OutOfMemoryError', 'Cannot allocate memory', 'ETIMEDOUT',
+  'Address already in use', 'is not recognized as an internal or external command', 'command not found', 'ENOENT',
+].join('|'), 'i')
+const COMPILE = /COMPILATION ERROR|Compilation failure|cannot find symbol/i
 const simple = (cls) => cls.split('.').pop()
 
 // Reports to use: fresh (newer than `since`), restricted to the group tests unless --all.
@@ -119,6 +129,22 @@ const evaluate = (since) => {
   return { reportFiles: chosen.length, missing, stale, totals, failed }
 }
 
+// The object the commis returns unchanged: keys are a subset of TEST_SCHEMA in servizio.js.
+const buildReport = (o) => {
+  const rep = {
+    passed: o.passed,
+    tests: o.totals.tests,
+    failures: o.totals.failures,
+    errors: o.totals.errors,
+    compileError: o.compileError,
+    source: o.source,
+    details: [...o.failed.map((f) => `${f.case}: ${f.message}`), ...(o.errorLines || [])].slice(0, 30),
+  }
+  if (o.cause) rep.cause = o.cause
+  if (o.log) rep.log = o.log
+  return rep
+}
+
 // git failing (not a repo, locked index) = cleanliness unknown: never reuse reports then.
 const status = git('status', '--porcelain')
 const dirty = status === null ? ['(git status failed)'] : status.split('\n').filter(Boolean)
@@ -132,8 +158,10 @@ const out = {
   source: null,
   exitCode: null,
   compileError: false,
+  cause: null,
   passed: false,
 }
+let outputText = ''
 
 let result = null
 // Reuse is allowed only for group mode with listed tests, a clean tree and fresh reports for each.
@@ -148,7 +176,8 @@ if (!all && tests.length && out.clean) {
 if (!result) {
   if (!command.length) {
     const r = evaluate(all ? 0 : lastCommit)
-    Object.assign(out, r, { source: 'none', reason: 'reports not reusable and no command after --' })
+    Object.assign(out, r, { source: 'none', cause: 'unknown', reason: 'reports not reusable and no command after --' })
+    out.report = buildReport(out)
     process.stdout.write(JSON.stringify(out) + '\n')
     process.exit(1)
   }
@@ -165,7 +194,7 @@ if (!result) {
   // 1 s slack: some filesystems round mtimes down.
   result = evaluate(started - 1)
   out.source = 'run'
-  out.compileError = run.status !== 0 && (/COMPILATION ERROR|Compilation failure|cannot find symbol/i.test(text) || result.reportFiles === 0)
+  outputText = text
   if (run.status !== 0) {
     // Only the decisive lines: errors and test summaries, capped.
     out.errorLines = text.split(/\r?\n/)
@@ -182,5 +211,17 @@ out.passed = (out.exitCode === null || out.exitCode === 0)
   && out.totals.failures === 0 && out.totals.errors === 0
   && !out.missing.length && !out.stale.length
   && (all || !tests.length || out.reportFiles > 0)
+if (!out.passed) {
+  const hasFailed = out.totals.failures > 0 || out.totals.errors > 0
+  const nonZero = out.exitCode !== null || out.source === 'run' ? out.exitCode !== 0 : false
+  if (nonZero && INFRA.test(outputText)) out.cause = 'infra'
+  else if (nonZero && out.exitCode === null) out.cause = 'infra'
+  else if (nonZero && COMPILE.test(outputText)) out.cause = 'compile'
+  else if (hasFailed) out.cause = 'test'
+  else if (!nonZero && (out.missing.length || out.stale.length || (!all && tests.length && out.reportFiles === 0))) out.cause = 'missing-report'
+  else out.cause = 'unknown'
+}
+out.compileError = out.cause === 'compile'
+out.report = buildReport(out)
 process.stdout.write(JSON.stringify(out) + '\n')
 process.exit(out.passed ? 0 : 1)

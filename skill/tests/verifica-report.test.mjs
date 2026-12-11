@@ -97,13 +97,104 @@ fs.writeFileSync('target/surefire-reports/TEST-com.x.ATest.xml', ${JSON.stringif
   assert.ok(fs.existsSync(r.out.log))
 })
 
-test('comando che fallisce: exit code e righe d\'errore', () => {
+test('comando che fallisce con pattern di compilazione: cause compile', () => {
   const { dir } = repo()
   const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("[ERROR] COMPILATION ERROR"); process.exit(3)')
   assert.equal(r.code, 1)
   assert.equal(r.out.exitCode, 3)
+  assert.equal(r.out.cause, 'compile')
   assert.equal(r.out.compileError, true)
+  assert.equal(r.out.report.cause, 'compile')
   assert.ok(r.out.errorLines.some((l) => l.includes('COMPILATION ERROR')))
+})
+
+test('exit 1 senza segnali e zero report: unknown, non più compile', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'process.exit(1)')
+  assert.equal(r.out.cause, 'unknown')
+  assert.equal(r.out.compileError, false)
+})
+
+test('Could not resolve dependencies con exit 1: infra, compileError false', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("[ERROR] Could not resolve dependencies for project"); process.exit(1)')
+  assert.equal(r.out.cause, 'infra')
+  assert.equal(r.out.compileError, false)
+})
+
+test('infra vince su compile quando compaiono entrambi', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', 'console.log("COMPILATION ERROR\\nUnknownHostException"); process.exit(1)')
+  assert.equal(r.out.cause, 'infra')
+})
+
+test('casi falliti: cause test, report con details', () => {
+  const { dir, write } = repo()
+  write('com.x.ATest', { failures: 1 })
+  const r = run('--worktree', dir, '--tests', 'ATest')
+  assert.equal(r.out.cause, 'test')
+  assert.equal(r.out.compileError, false)
+  assert.equal(r.out.report.failures, 1)
+  assert.deepEqual(r.out.report.details, ['com.x.ATest#bad: expected: <1> but was: <2>'])
+  assert.equal(r.out.failed[0].case, 'com.x.ATest#bad')
+})
+
+test('exit 0 con un report mancante: missing-report', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest', '--', 'node', '-e', '0')
+  assert.equal(r.code, 1)
+  assert.equal(r.out.cause, 'missing-report')
+})
+
+test('verde: cause null e report senza cause né log col riuso', () => {
+  const { dir, write } = repo()
+  write('com.x.ATest')
+  const r = run('--worktree', dir, '--tests', 'ATest')
+  assert.equal(r.code, 0)
+  assert.equal(r.out.cause, null)
+  assert.equal('cause' in r.out.report, false)
+  assert.equal('log' in r.out.report, false)
+  assert.equal(r.out.report.passed, true)
+  assert.equal(r.out.report.source, 'reports')
+})
+
+test('senza comando e report non riusabili: unknown, source none', () => {
+  const { dir } = repo()
+  const r = run('--worktree', dir, '--tests', 'ATest')
+  assert.equal(r.out.cause, 'unknown')
+  assert.equal(r.out.source, 'none')
+  assert.equal(r.out.report.source, 'none')
+})
+
+test('--log in una cartella nuova: file esatto, senza suffissi', () => {
+  const { dir } = repo()
+  const log = path.join(dir, 'nuova', 'sotto', 'verifica-g1-1.log')
+  const r = run('--worktree', dir, '--tests', 'ATest', '--log', log, '--', 'node', '-e', 'console.log("ciao"); process.exit(1)')
+  assert.equal(r.out.log, log)
+  assert.equal(r.out.report.log, log)
+  assert.ok(fs.readFileSync(log, 'utf8').includes('ciao'))
+  assert.deepEqual(fs.readdirSync(path.dirname(log)), ['verifica-g1-1.log'])
+})
+
+test('chiavi di report incluse nelle proprietà di TEST_SCHEMA di servizio.js', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'servizio.js'), 'utf8')
+  const start = src.indexOf('const TEST_SCHEMA = ') + 'const TEST_SCHEMA = '.length
+  let depth = 0
+  let end = start
+  for (let i = src.indexOf('{', start); i < src.length; i++) {
+    if (src[i] === '{') depth++
+    else if (src[i] === '}' && --depth === 0) { end = i + 1; break }
+  }
+  const schema = new Function('return ' + src.slice(start, end))()
+  const { dir } = repo()
+  const reports = [
+    run('--worktree', dir, '--tests', 'ATest', '--log', path.join(dir, 'l.log'), '--', 'node', '-e', 'process.exit(1)').out.report,
+    run('--worktree', dir, '--tests', 'ATest').out.report,
+  ]
+  for (const rep of reports) {
+    for (const k of Object.keys(rep)) assert.ok(k in schema.properties, `chiave fuori schema: ${k}`)
+    for (const k of schema.required) assert.ok(k in rep, `chiave obbligatoria mancante: ${k}`)
+  }
 })
 
 test('--all: somma tutti i report freschi', () => {
